@@ -1,5 +1,7 @@
 # Hello MicroDuck 固件 R1 预览版
 
+使用 R3 系统卡时，另见 [Hello R3 V360 加装包](V360.md)。
+
 本固件基于社区 `kissqy/Microduck-kissqy` 的 R1 系统镜像制作，适配 Radxa ZERO 3W 与该镜像对应的飞特 HD1910 装配。社区镜像基于 Pollen Robotics 官方 Microduck 0.15.1；这不是官方发布。
 
 ## 修改内容

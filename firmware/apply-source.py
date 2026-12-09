@@ -6,6 +6,10 @@ import sys
 
 root = Path(sys.argv[1])
 here = Path(__file__).resolve().parent
+v360 = (root / 'SOURCE-R3.txt').is_file()
+if v360 and 'control.138 的激光识别' not in (root / 'SOURCE-R3.txt').read_text():
+    raise SystemExit('Expected the pinned control.138 source distribution')
+
 
 def edit(relative, old, new, count=1):
     path = root / relative
@@ -42,7 +46,8 @@ edit('mediad/src/main.rs', '    let args = Args::parse();', '''    let mut args 
         args.flip_in_pipeline = true;
     }''')
 edit('mediad/src/main.rs', '            rotation,\n        };', '            rotation,\n            calibration: calibration.clone(),\n        };')
-edit('mediad/src/main.rs', '        let intrinsics = if args.sim_camera.is_some() {', '        let intrinsics = if calibration.is_some() || args.flip_in_pipeline {\n            // Sensor-space intrinsics are invalid after a pixel transform.\n            None\n        } else if args.sim_camera.is_some() {')
+if not v360:
+    edit('mediad/src/main.rs', '        let intrinsics = if args.sim_camera.is_some() {', '        let intrinsics = if calibration.is_some() || args.flip_in_pipeline {\n            // Sensor-space intrinsics are invalid after a pixel transform.\n            None\n        } else if args.sim_camera.is_some() {')
 edit('mediad/src/main.rs', '''        let video = mediad::session::Video {
             width,
             height,
@@ -60,6 +65,9 @@ edit('mediad/src/main.rs', '''        let video = mediad::session::Video {
             intrinsics,
         };''')
 edit('mediad/src/main.rs', '            rotate,\n            &args.token,', '            frame_rotate,\n            &args.token,')
+if v360:
+    from v360_geometry import apply as apply_geometry
+    apply_geometry(edit)
 edit('mediad/src/pipeline.rs', '#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Settings', '#[derive(Debug, Clone, PartialEq)]\npub struct Settings')
 edit('mediad/src/pipeline.rs', '    pub rotation: Rotation,', '    pub rotation: Rotation,\n    pub calibration: Option<crate::calibration::Calibration>,')
 edit('mediad/src/pipeline.rs', '            rotation: Rotation::None,', '            rotation: Rotation::None,\n            calibration: None,')

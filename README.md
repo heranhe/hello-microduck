@@ -29,6 +29,8 @@
 
 ## Hello 固件预览版
 
+[R3 V360 安装与构建](firmware/V360.md) 将 0.23.2 摄像头服务与 Hello 的原标定界面和像素校正结合，可安装到 R3 系统卡。
+
 [固件构建与使用说明](firmware/README.md)包含启动配置写入修复、统一默认密码，以及在主板上保存并应用的摄像头实际像素标定。[固件下载](https://github.com/heranhe/hello-microduck/releases)见 Release。新镜像仍需实机刷卡和反复重启验收。
 
 ## 还在补充
