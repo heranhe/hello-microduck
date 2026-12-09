@@ -1,0 +1,47 @@
+name: Hello firmware V360
+on:
+  push:
+    paths: ['firmware/**', '.github/workflows/firmware-v360.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: rust:1-bookworm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y python3 unzip libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+      - name: Restore and patch pinned R3 sources
+        run: bash firmware/prepare-v360.sh r3
+      - name: Build and verify AArch64 camera
+        env:
+          DUCK_REVISION: 65d6914-feetech-ft6-control.138-hello
+        shell: bash
+        run: |
+          python3 -m unittest discover -s firmware/tests -v
+          cd r3/Microduck-R3-0.23.2-HD1910
+          cargo test --locked -p mediad --lib
+          cargo build --locked --release -p mediad
+          target/release/mediad --version
+          target/release/mediad --check-calibration --calibration ../../firmware/runtime/camera-calibration.json
+      - name: Package Hello R3 camera and calibration UI
+        run: |
+          mkdir -p hello-v360
+          cp firmware/install-v360.py hello-v360/
+          cp firmware/runtime/backend.py firmware/runtime/index.html firmware/runtime/camera-calibration.json firmware/runtime/hello-camera.service hello-v360/
+          cp r3/Microduck-R3-0.23.2-HD1910/target/release/mediad hello-v360/
+          cp r3/Microduck-R3-0.23.2-HD1910/LICENSE hello-v360/LICENSE
+          cp firmware/V360.md hello-v360/README.md
+          tar -czf hello-microduck-v360-r3-overlay.tar.gz hello-v360
+          sha256sum hello-microduck-v360-r3-overlay.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hello-microduck-v360-r3-overlay
+          path: |
+            hello-microduck-v360-r3-overlay.tar.gz
+            SHA256SUMS
