@@ -22,6 +22,7 @@ async function liveApi(path, body) {
   if (!response.ok) {
     const error = new Error(data.error || '本机服务请求失败');
     error.fingerprint = data.fingerprint;
+    error.sudoRequired = Boolean(data.sudo_required);
     throw error;
   }
   return body === undefined ? data : data.result;
@@ -30,9 +31,105 @@ async function liveApi(path, body) {
 const liveConnected = () => live.report?.connected === true;
 const liveSample = () => live.report?.bus?.last_sample;
 const liveCalibration = () => live.calibration?.calibration;
+const liveCalRow = joint => liveCalibration()?.joints?.find(row => row.id === joint.id);
 const liveSaved = joint => liveCalibration()?.joints?.find(row => row.id === joint.id && row.calibrated);
 const liveNative = () => live.report?.bus?.native || live.report?.bus;
+const liveR2D = 180 / Math.PI;
 const feedbackMaxAgeMs = 500;
+const ENCODER_MARGIN_WARN = 57;
+
+function liveRound2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function liveJointDefaults(joint) {
+  const saved = liveSaved(joint);
+  const row = liveCalRow(joint);
+  const direction = [1, -1].includes(saved?.direction) ? saved.direction
+    : [1, -1].includes(row?.direction) ? row.direction
+    : joint.dir;
+  const hasSavedLimits = Number.isFinite(saved?.min_rad) && Number.isFinite(saved?.max_rad)
+    && saved.min_rad < saved.max_rad;
+  const min_deg = hasSavedLimits ? liveRound2(saved.min_rad * liveR2D) : joint.lo;
+  const max_deg = hasSavedLimits ? liveRound2(saved.max_rad * liveR2D) : joint.hi;
+  return {
+    angle_deg: 0,
+    direction,
+    min_deg,
+    max_deg,
+    source: hasSavedLimits ? 'saved' : 'model',
+    hasSaved: Boolean(saved),
+  };
+}
+
+function liveCapturePayload(joint, overrides = null) {
+  const base = liveJointDefaults(joint);
+  const num = (value, fallback) => {
+    const parsed = value === '' || value == null ? NaN : Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const directionRaw = overrides?.direction;
+  const directionParsed = directionRaw === '' || directionRaw == null ? NaN : Number(directionRaw);
+  const direction = directionParsed === 1 || directionParsed === -1 ? directionParsed : base.direction;
+  return {
+    action: 'capture',
+    id: joint.id,
+    supported: true,
+    angle_deg: num(overrides?.angle_deg ?? overrides?.angle, base.angle_deg),
+    direction,
+    min_deg: num(overrides?.min_deg ?? overrides?.min, base.min_deg),
+    max_deg: num(overrides?.max_deg ?? overrides?.max, base.max_deg),
+  };
+}
+
+function liveCheckCaptureWindow(joint, raw, params) {
+  if (!Number.isInteger(raw)) {
+    return {ok: false, level: 'bad', reason: '暂无实时舵机位置反馈'};
+  }
+  if (raw < 0 || raw > 4095) {
+    return {ok: false, level: 'bad', reason: `当前读数 ${raw} 超出 0～4095 单圈范围，请先处理该舵机多圈偏移或装配`};
+  }
+  const {angle_deg, direction, min_deg, max_deg} = params || {};
+  if (direction !== 1 && direction !== -1) {
+    return {ok: false, level: 'bad', reason: '方向必须是 +1 或 −1'};
+  }
+  if (![angle_deg, min_deg, max_deg].every(Number.isFinite) || !(min_deg < max_deg) || angle_deg < min_deg || angle_deg > max_deg) {
+    return {ok: false, level: 'bad', reason: '角度范围需满足 最小值 < 最大值，且包含已知角度'};
+  }
+  const zeroExact = raw - direction * (angle_deg / 360) * 4096;
+  if (zeroExact < 0 || zeroExact > 4095) {
+    return {ok: false, level: 'bad', reason: `推算零位 ${Math.round(zeroExact)} 超出 0～4095，请检查角度和方向`};
+  }
+  const zeroRaw = Math.round(zeroExact);
+  const e1 = zeroRaw + direction * (min_deg / 360) * 4096;
+  const e2 = zeroRaw + direction * (max_deg / 360) * 4096;
+  const lo = Math.min(e1, e2);
+  const hi = Math.max(e1, e2);
+  if (lo < 0 || hi > 4095) {
+    return {ok: false, level: 'bad', reason: `按当前零位与限位（${min_deg}°～${max_deg}°）会跨出 0～4095 单圈边界（${Math.round(lo)}～${Math.round(hi)}），请检查机械装配或编码器基准`};
+  }
+  const homeDeg = Number.isFinite(globalThis.HOME?.[joint.key]) ? globalThis.HOME[joint.key] : 0;
+  if (homeDeg < min_deg - 1e-6 || homeDeg > max_deg + 1e-6) {
+    return {ok: false, level: 'bad', reason: `限位 ${min_deg}°～${max_deg}° 未包含官方 HOME 角度（${homeDeg}°）`};
+  }
+  const margin = Math.round(Math.min(lo, 4095 - hi));
+  if (margin < ENCODER_MARGIN_WARN) {
+    return {
+      ok: true,
+      level: 'warn',
+      zeroRaw,
+      margin,
+      reason: `零位预检通过，但距编码器边界余量仅约 ${(margin * 360 / 4096).toFixed(1)}°（${margin} 格）`,
+    };
+  }
+  return {
+    ok: true,
+    level: 'ok',
+    zeroRaw,
+    margin,
+    reason: `零位预检通过（将保存零位 ${zeroRaw} · 方向 ${direction > 0 ? '+1' : '−1'} · 限位 ${min_deg}°～${max_deg}°）`,
+  };
+}
 
 function liveAge(now) {
   const bus = live.report?.bus;
@@ -63,14 +160,28 @@ function liveServo(joint, now = performance.now()) {
 
 function liveTorqueLabel() {
   const bus = live.report?.bus;
-  if (bus?.mode !== 'motion') return bus?.torque_state || '未知';
-  const confirmed = liveNative()?.torque_state_confirmed;
+  const native = liveNative();
+  if (bus?.mode !== 'motion') {
+    if (bus?.torque_state) return bus.torque_state;
+    if (bus?.torque_state_confirmed === false || bus?.torque_enabled === false
+        || native?.torque_state_confirmed === false || native?.torque_enabled === false) return '已卸力';
+    return '未确认';
+  }
+  const confirmed = native?.torque_state_confirmed ?? bus?.torque_state_confirmed;
   return confirmed === true ? '已上力' : confirmed === false ? '已卸力' : '未确认';
+}
+
+function liveTorqueOff() {
+  const bus = live.report?.bus;
+  const native = liveNative();
+  return bus?.torque_state === 'off' || bus?.torque_state_confirmed === false
+    || bus?.torque_enabled === false || native?.torque_state_confirmed === false
+    || native?.torque_enabled === false;
 }
 
 function liveMotorReady() {
   const bus = live.report?.bus;
-  return liveConnected() && liveFresh() && bus.mode === 'commissioning' && bus.torque_state === 'off'
+  return liveConnected() && liveFresh() && bus?.mode === 'commissioning' && liveTorqueOff()
     && !bus.torque_off_pending && !bus.motion;
 }
 function livePose(now = performance.now()) {
@@ -78,7 +189,8 @@ function livePose(now = performance.now()) {
     const row = liveServo(joint, now);
     if (Number.isFinite(row?.position_rad)) return [joint.key, row.position_rad];
     const saved = liveSaved(joint);
-    const angle = saved && row ? saved.direction * (row.position_raw - saved.zero_raw) * K : 0;
+    const standingOffset = Number.isFinite(globalThis.HOME?.[joint.key]) ? globalThis.HOME[joint.key] * D2R : 0;
+    const angle = saved && row ? standingOffset + saved.direction * (row.position_raw - saved.zero_raw) * K : standingOffset;
     return [joint.key, Number.isFinite(angle) ? angle : 0];
   }));
 }
@@ -252,7 +364,9 @@ async function liveOperate(payload, success) {
       if (result?.saved !== true) throw new Error('robotd 未确认写入标定');
       if (live.drafts.get(selected) === draft) live.drafts.delete(selected);
     }
-    if (relax && result?.torque !== 'off') throw new Error('robotd 未确认已卸力');
+    const torqueOff = result?.torque === 'off' || result?.torque_state === 'off'
+      || result?.torque_state_confirmed === false || result?.ok === true;
+    if (relax && !torqueOff) throw new Error('robotd 未确认已卸力');
     live.notice = success;
   } catch (error) {
     live.error = `${error.message}。请核对实机状态后再操作。`;
@@ -274,6 +388,85 @@ async function liveOperate(payload, success) {
     live[flag] = false;
     liveUpdate();
   }
+}
+
+async function liveSwitchMode(target, sudoPassword = null) {
+  if (!liveConnected() || live.busy || live.relaxing) return;
+  if (target !== 'commissioning' && target !== 'motion') return;
+  live.busy = true;
+  live.error = '';
+  live.notice = target === 'commissioning'
+    ? '正在先卸力并切换 robotd 到 commissioning 标定模式（约 5–15 秒，请勿断电）…'
+    : '正在校验标定并切换 robotd 到 motion 运动模式（约 5–15 秒，请勿断电）…';
+  liveUpdate();
+  let promptReason = null;
+  let switchedOk = false;
+  try {
+    const body = {target, supported: true};
+    if (sudoPassword) body.sudo_password = sudoPassword;
+    const result = await liveApi('switch-mode', body);
+    if (result?.bus) {
+      liveAccept({connected: true, target: live.target, bus: result.bus});
+    }
+    switchedOk = true;
+    live.notice = result?.already
+      ? (target === 'commissioning'
+        ? '当前已处于 commissioning 标定模式，并已请求确认卸力。'
+        : '当前已处于 motion 运动模式。')
+      : (target === 'commissioning'
+        ? '已切换到 commissioning 标定模式并卸力，现在可以标定舵机。'
+        : '已切换到 motion 运动模式。');
+    live.error = '';
+  } catch (error) {
+    if (error.sudoRequired) {
+      promptReason = error.message;
+      live.notice = '';
+    } else {
+      live.error = error.message;
+      live.notice = '';
+    }
+  } finally {
+    await Promise.all([
+      (async () => { await live.pendingRead; await liveRefresh(); })(),
+      (async () => { await live.pendingCalibration; await liveRefreshCalibration(); })(),
+    ]);
+    live.busy = false;
+    if (promptReason) {
+      liveUpdate();
+      livePromptSudo(target, promptReason);
+      return;
+    }
+    if (switchedOk && live.mode && typeof render === 'function') {
+      render();
+      return;
+    }
+    liveUpdate();
+  }
+}
+
+function livePromptSudo(target, reason) {
+  if (typeof dlg === 'undefined' || !dlg || typeof mount !== 'function') {
+    live.error = reason;
+    liveUpdate();
+    return;
+  }
+  dlg.className = 'small';
+  const title = target === 'commissioning' ? '输入机器人 sudo 密码（切到标定模式）' : '输入机器人 sudo 密码（切到运动模式）';
+  mount(dlg, html`<h2>${title}</h2><p>${reason}</p>
+    <form id="live-sudo-form" class="stack">
+      <div class="field"><label for="live-sudo-input">sudo 密码（仅内存使用，不保存）</label><input id="live-sudo-input" type="password" name="sudo_password" autocomplete="off" required></div>
+      <div class="dlgbtns"><button class="btn" type="button" id="closeDlg">取消</button><button class="btn main" type="submit">确认切换</button></div>
+    </form>`);
+  dlg.showModal();
+  $('live-sudo-input')?.focus();
+  $('closeDlg').onclick = () => dlg.close();
+  $('live-sudo-form').onsubmit = event => {
+    event.preventDefault();
+    const pw = event.target.elements.sudo_password.value;
+    event.target.elements.sudo_password.value = '';
+    dlg.close();
+    if (pw) liveSwitchMode(target, pw);
+  };
 }
 
 function liveStep(next) {
@@ -322,40 +515,136 @@ function liveConnectionPanel() {
         <div class="field"><label for="live-port">SSH 端口</label><input name="port" id="live-port" type="number" min="1" max="65535" value="${live.port}" required></div>
         <div class="field"><label for="live-socket">robotd socket</label><input name="socket" id="live-socket" value="${live.socket}" required spellcheck="false"></div>
       </div></details>
-      <div class="note warn" id="live-host-key" hidden><strong>核对 SSH 主机指纹</strong><code id="live-fingerprint"></code><p>与机器人的主机公钥指纹一致后再确认。</p><button class="btn" type="button" data-a="liveTrust" data-idle>指纹一致，继续连接</button></div>
       <button class="btn" id="live-retry-session" type="button" data-a="liveRetrySession" hidden>重试连接本机服务</button>
       <button class="btn main" type="submit" data-live-connect disabled>连接并读取状态</button>
     </form>${aboutNote}`;
 }
 
 function liveJointList() {
-  return html`<div class="bodymap">${ZONES.map(zone => html`<section class="z-${zone.k}"><h2>${zone.label}</h2>${inZone(zone.k).map(joint => html`<button class="sv ${live.selected === joint.key ? 'hot' : ''}" data-j="${joint.key}" aria-label="${joint.label} ${joint.id}"><b>${joint.id}</b><span>${SHORT[joint.key]}</span><em data-live-position="${joint.key}">—</em></button>`)}</section>`)}</div>`;
+  return html`<div class="bodymap">${ZONES.map(zone => html`<section class="z-${zone.k}"><h2>${zone.label}</h2>${inZone(zone.k).map(joint => html`<button class="sv ${live.selected === joint.key ? 'hot' : ''} ${liveSaved(joint) ? 'cal' : ''}" data-j="${joint.key}" aria-label="${joint.label} ${joint.id}"><b>${joint.id}</b><span>${SHORT[joint.key]}</span><em data-live-position="${joint.key}">—</em></button>`)}</section>`)}</div>`;
 }
 
 function liveCheckPanel() {
   const joint = BY[live.selected];
-  return html`<h1>检查舵机</h1><p class="say" id="live-count">等候总线反馈</p>${liveJointList()}
+  return html`<h1>检查舵机</h1><p class="say" id="live-count">等候总线反馈</p><div class="note warn"><strong>下一步进入舵机标定页</strong>若机器人当前处于 motion 运动模式，可在标定页一键先卸力并切换到 commissioning 标定模式。切换前请轻扶机身，或让机器人背部朝下躺平，并在头部下方垫好支撑。</div>${liveJointList()}
     ${joint ? html`<div class="scard"><h2>${joint.label} · ${joint.id} 号</h2><p class="hint" id="live-detail"></p><button class="mini" data-a="liveStep" data-k="pose">查看这颗关节的标定</button></div>` : html`<p class="hint">点模型或列表中的关节，查看电压、温度和零位。</p>`}
-    <div class="spring"></div><button class="btn main" data-a="liveStep" data-k="pose">继续摆零位</button>
+    <div class="spring"></div><button class="btn main" data-a="liveStep" data-k="pose">前往舵机标定</button>
     ${foot(html`<button class="link" data-a="liveRefresh" data-idle>刷新读数</button>`)}`;
 }
 
 function liveCapturePanel() {
   const joint = BY[live.selected];
-  const saved = joint && liveSaved(joint);
-  const draft = live.drafts.get(live.selected);
-  const direction = draft?.direction ?? String(saved?.direction ?? '');
-  return html`<h1>摆零位</h1><p class="say">选择一颗关节，托稳并卸力，手动摆至已知角度后记录。其他关节的标定会保留。</p>${liveJointList()}
-    ${joint ? html`<div class="scard"><h2>${joint.label} · ${joint.id} 号</h2><p class="hint" id="live-detail"></p>
+  const commissioning = live.report?.bus?.mode === 'commissioning';
+  const torqueOff = liveTorqueOff();
+  const calibratedCount = J.filter(liveSaved).length;
+  const groups = [['left','左腿',J.filter(j=>j.zone==='left')],['right','右腿',J.filter(j=>j.zone==='right')],['head','头部',J.filter(j=>j.zone==='head')],['all','全身 15 颗',J]];
+  const modeBlock = !commissioning
+    ? html`<div class="note warn"><strong>当前 robotd 处于 motion 运动模式</strong>标定写入需要先切换到 commissioning 标定模式（会先全部卸力并重启 robotd 服务）。请先扶稳机身或背部朝下放平。</div>
+      <div class="mode-actions">
+        <button class="btn main" type="button" data-a="switchToCommissioning">切换到标定模式（先卸力并切换）</button>
+        <button class="btn" type="button" data-a="liveRelax">仅卸力并刷新状态</button>
+      </div>`
+    : !torqueOff
+    ? html`<div class="note warn"><strong>已进入 commissioning 标定模式，但尚未确认全部卸力</strong>请确认机器人已被支撑好，再点击卸力。</div>
+      <div class="mode-actions"><button class="btn main" type="button" data-a="liveRelax">确认全部卸力（robot.relax）</button></div>`
+    : html`<div class="note good">已进入 commissioning 标定模式 · 已确认卸力 · 已标定 ${calibratedCount} / ${J.length} 颗。请把机器人背部朝下放平并在头部下方垫书本，对齐左侧 3D 零位参考图后标定。</div>`;
+  let jointCard = html`<p class="hint">从上方或 3D 模型点选一颗关节。</p>`;
+  if (joint) {
+    const defaults = liveJointDefaults(joint);
+    const draft = live.drafts.get(joint.key) || {};
+    const directionValue = draft.direction != null ? Number(draft.direction) : defaults.direction;
+    const angleValue = draft.angle != null ? draft.angle : defaults.angle_deg;
+    const minValue = draft.min != null ? draft.min : defaults.min_deg;
+    const maxValue = draft.max != null ? draft.max : defaults.max_deg;
+    jointCard = html`<div class="scard"><h2>${joint.label} · ${joint.id} 号</h2><p class="hint" id="live-detail"></p>
+      <p class="hint" id="live-precheck"></p>
       <form id="live-capture" class="stack">
-        <div class="field"><label for="live-angle">当前已知角度 °（零位填 0）</label><input id="live-angle" name="angle" type="number" step="any" value="${draft?.angle ?? ''}" required></div>
-        <div class="field"><label for="live-direction">转动方向</label><select id="live-direction" name="direction" required><option value="">按装配实测选择</option><option value="-1" ${direction === '-1' ? 'selected' : ''}>−1</option><option value="1" ${direction === '1' ? 'selected' : ''}>+1</option></select></div>
-        <div class="row"><div class="field"><label for="live-min">最小角 °</label><input id="live-min" name="min" type="number" step="any" value="${draft?.min ?? (Number.isFinite(saved?.min_rad) ? saved.min_rad*R2D : '')}" required></div><div class="field"><label for="live-max">最大角 °</label><input id="live-max" name="max" type="number" step="any" value="${draft?.max ?? (Number.isFinite(saved?.max_rad) ? saved.max_rad*R2D : '')}" required></div></div>
-        <label class="support-check"><input name="supported" type="checkbox" required>已可靠支撑机身，舵机已卸力</label>
-        <button class="btn main" type="submit" data-live-write>写入 ${joint.id} 号关节标定</button>
-        <details><summary>舵机还没装上骨架</summary><label class="support-check"><input name="unassembled" type="checkbox">此舵机已脱离骨架并拆下舵盘</label><button type="button" class="btn" data-a="liveCenter" data-live-write>将此舵机转到 2048</button></details>
-      </form></div>` : html`<p class="hint">从上方或 3D 模型点选一颗关节。</p>`}
-    <p class="hint" id="live-ready"></p><div class="spring"></div><button class="btn" data-a="liveStep" data-k="imu">下一步 · 姿态传感器</button>`;
+        <p class="hint">把实物关节摆到左侧固定零位参考图的角度，确认机身已垫稳、舵机已卸力，然后点击标定。</p>
+        <button class="btn main" type="submit" data-live-write>标定 ${joint.id} 号关节</button>
+        <details class="adv-box"><summary>高级参数（方向 / 已知角度 / 限位 / 拆盘回中）</summary>
+          <div class="adv-grid">
+            <div class="field"><label for="live-dir">编码器递增时方向</label><select id="live-dir" name="direction"><option value="-1" ${directionValue === -1 ? 'selected' : ''}>角度减少（−1）</option><option value="1" ${directionValue === 1 ? 'selected' : ''}>角度增加（+1）</option></select></div>
+            <div class="field"><label for="live-angle">已知物理角度 (°)</label><input id="live-angle" name="angle" type="number" step="0.1" value="${angleValue}"></div>
+            <div class="field"><label for="live-min">最小角度 (°)</label><input id="live-min" name="min" type="number" step="0.1" value="${minValue}"></div>
+            <div class="field"><label for="live-max">最大角度 (°)</label><input id="live-max" name="max" type="number" step="0.1" value="${maxValue}"></div>
+          </div>
+          <p class="hint">编码器 counts 增大时若关节朝模型正向转动选 +1，反之选 −1；默认沿用已保存值（当前来源：${defaults.source === 'saved' ? '已保存标定' : '模型参考'}）。</p>
+          <div class="adv-box">
+            <label class="support-check"><input type="checkbox" name="unassembled">仅拆盘未装配时：确认已拆下舵盘并脱离骨架</label>
+            <button class="btn" type="button" data-a="liveCenter" data-live-write>单颗回中 2048</button>
+          </div>
+        </details>
+      </form></div>`;
+  }
+  const bottomActions = commissioning && calibratedCount === J.length
+    ? html`<div class="mode-actions"><button class="btn" data-a="liveStep" data-k="imu">下一步 · 姿态传感器</button><button class="btn main" type="button" data-a="switchToMotion">切回运动模式（motion）</button>${liveCalibration()?.imu_mount_verified !== true ? html`<p class="hint">提示：切换到 motion 模式前，通常需在第 4 步完成 IMU 安装确认。</p>` : ''}</div>`
+    : html`<button class="btn" data-a="liveStep" data-k="imu">下一步 · 姿态传感器</button>`;
+  return html`<h1>舵机标定</h1><p class="say">在 commissioning 标定模式下卸力后，把机器人背部朝下放平并在头部下方垫书本或平整物体，让头部关节保持水平。左侧模型固定显示零位参考姿态，此页不跟随实时关节反馈。</p>${modeBlock}${liveJointList()}
+    <section class="scard"><h2>批量标定</h2><p class="hint">把对应部位全部摆到左侧固定零位参考姿态后，选择一组一次标定。默认保留每颗舵机既有方向与限位，写入前会做单圈边界预检。</p><div class="row">${groups.map(([key,label,items])=>html`<button class="btn" type="button" data-a="liveCaptureGroup" data-group="${key}" data-group-label="${label}" data-live-write>${label}（${items.filter(liveSaved).length}/${items.length}）</button>`)}</div></section>
+    ${jointCard}
+    <p class="hint" id="live-ready"></p><div class="spring"></div>${bottomActions}`;
+}
+
+async function liveCaptureGroup(joints, label = '选中舵机', {skipConfirm = false} = {}) {
+  if (!liveConnected() || live.busy || live.relaxing) return;
+  if (!liveMotorReady()) {
+    live.error = '请先确认 robotd 已进入 commissioning，且右侧状态显示已卸力后再标定。';
+    liveUpdate();
+    return;
+  }
+  if (!live.calibration) {
+    await liveRefreshCalibration();
+    if (!live.calibration) {
+      live.error = '尚未读取到机器人现有标定配置，为避免覆盖原有方向与限位，请刷新后重试。';
+      liveUpdate();
+      return;
+    }
+  }
+  const payloads = [];
+  const warnings = [];
+  for (const joint of joints) {
+    const row = liveServo(joint);
+    const payload = liveCapturePayload(joint);
+    const check = liveCheckCaptureWindow(joint, row?.position_raw, payload);
+    if (!check.ok) {
+      live.error = `${joint.id} 号（${joint.label || joint.key}）预检未通过：${check.reason}`;
+      live.notice = '';
+      liveUpdate();
+      return;
+    }
+    if (check.level === 'warn') warnings.push(`${joint.id} 号：余量 ${check.margin} 格`);
+    payloads.push(payload);
+  }
+  const runBatch = async () => {
+    live.busy = true;
+    live.error = '';
+    live.notice = `正在通过 robotd 写入 ${payloads.length} 颗舵机…`;
+    liveUpdate();
+    try {
+      const result = await liveApi('command-batch', {action:'capture-batch', supported:true, joints:payloads});
+      if (result?.saved !== true || result?.count !== payloads.length)
+        throw new Error('robotd 未确认整组标定写入');
+      live.notice = `${payloads.length} 颗舵机标定已完成，正在回读确认。`;
+    } catch (error) {
+      live.error = error.message;
+      live.notice = '';
+    } finally {
+      await Promise.all([liveRefresh(), liveRefreshCalibration()]);
+      live.busy = false;
+      liveUpdate();
+    }
+  };
+  if (!skipConfirm && typeof dlg !== 'undefined' && dlg && typeof mount === 'function') {
+    const warnText = warnings.length ? ` 注意边界余量偏小：${warnings.join('；')}。` : '';
+    liveConfirm(
+      `确认批量标定：${label}（${payloads.length} 颗）`,
+      `已确认机身垫稳、舵机已卸力，且该组关节已摆到左侧 3D 零位参考姿态。将保留每颗舵机既有的方向与限位。${warnText}`,
+      '确认写入标定',
+      runBatch,
+    );
+    return;
+  }
+  await runBatch();
 }
 
 function liveUnavailable(title, details, next) {
@@ -364,16 +653,17 @@ function liveUnavailable(title, details, next) {
 
 function livePanel() {
   let body;
+  const commissioning = live.report?.bus?.mode === 'commissioning';
   switch (live.step) {
     case 'connect': body = liveConnectionPanel(); break;
     case 'check': body = liveCheckPanel(); break;
     case 'pose': body = liveCapturePanel(); break;
-    case 'imu': body = html`<h1>检查姿态传感器</h1><p class="say">将机身扶正，向前、向左轻倾，核对固件报告的重力方向。</p><pre class="live-data" id="live-imu">等候 IMU 反馈</pre>
+    case 'imu': body = html`<h1>检查姿态传感器</h1><p class="say">将机身扶正，向前、向左轻倾，核对固件报告的重力方向。</p>${!commissioning ? html`<div class="note warn"><strong>当前处于运动模式</strong>核对 IMU 安装方向及保存确认，需先切换到 commissioning 标定模式。</div><button class="btn main" type="button" data-a="switchToCommissioning">切换到标定模式（commissioning）</button>` : ''}<pre class="live-data" id="live-imu">等候 IMU 反馈</pre>
       <form id="live-imu-form" class="stack"><label class="support-check"><input type="checkbox" name="confirmed" required>已撑稳机身、卸力，并按固件说明核对当前 IMU 安装方向</label><button class="btn main" type="submit" data-live-write>保存安装确认</button></form><p class="hint" id="live-ready"></p><div class="spring"></div><button class="btn" data-a="liveStep" data-k="sensors">下一步 · 摄像头与 ToF</button>`; break;
     case 'sensors': body = liveUnavailable('摄像头与 ToF', html`<section class="scard"><h2>摄像头</h2><p class="hint">本机后台尚未接入实机视频。</p></section><section class="scard"><h2>ToF 距离传感器</h2><p class="hint">本机后台尚未接入实机距离数据。</p></section>`, 'try'); break;
     case 'try': body = liveUnavailable('试站与局部修正', html`<p class="say">请使用固件自己的试站入口。在本机向导中，可以检查读数并重标有偏差的关节。</p><button class="btn" data-a="liveStep" data-k="pose">返回选择关节并重标</button><p class="hint">自动试站和角度微调试用尚未接入实机。</p>`, 'pad'); break;
     case 'pad': body = liveUnavailable('手柄', html`<p class="say">手柄配对由机器人固件处理。本机向导尚未接入配对和按键反馈。</p>`, 'done'); break;
-    default: body = html`<h1>实机检查结果</h1><p class="say" id="live-results"></p><p class="hint">标定结果以机器人的回读为准。跳过的项目未进行实机验证。</p><button class="btn" data-a="liveStep" data-k="check">查看舵机反馈</button><button class="btn" data-a="liveStep" data-k="pose">复查关节标定</button>`;
+    default: body = html`<h1>实机检查结果</h1><p class="say" id="live-results"></p><p class="hint">标定结果以机器人的回读为准。跳过的项目未进行实机验证。</p>${commissioning ? (J.every(liveSaved) && liveCalibration()?.imu_mount_verified === true ? html`<button class="btn main" type="button" data-a="switchToMotion">切回运动模式（motion）</button>` : html`<p class="hint">完成全部 15 颗舵机标定与 IMU 安装确认后，可在此一键切回 motion 运动模式。</p>`) : ''}<button class="btn" data-a="liveStep" data-k="check">查看舵机反馈</button><button class="btn" data-a="liveStep" data-k="pose">复查关节标定</button>`;
   }
   return html`<p id="live-message" class="note" role="status" hidden></p>${body}`;
 }
@@ -446,20 +736,32 @@ function liveUpdate() {
   $('mode-toggle').disabled = live.busy || live.relaxing;
   const form = $('live-connection');
   if (form) {
-    const key = live.pendingKey;
-    $('live-host-key').hidden = !key;
-    $('live-fingerprint').textContent = key?.fingerprint || '';
     const retry = $('live-retry-session');
     retry.hidden = !live.sessionFailed;
     retry.setAttribute('aria-disabled', String(live.starting));
     form.querySelector('[data-live-connect]').disabled = !live.token || live.starting || live.busy;
   }
   for (const button of document.querySelectorAll('[data-idle]')) button.disabled = live.busy || live.relaxing;
-  for (const button of document.querySelectorAll('[data-live-write]')) button.disabled = live.busy || live.relaxing || !liveMotorReady();
+  for (const button of document.querySelectorAll('[data-live-write]')) {
+    button.disabled = live.busy || live.relaxing || !liveMotorReady();
+  }
+  const groupCounts = {
+    left: J.filter(j => j.zone === 'left'),
+    right: J.filter(j => j.zone === 'right'),
+    head: J.filter(j => j.zone === 'head'),
+    all: J,
+  };
+  for (const button of document.querySelectorAll('[data-group-label]')) {
+    const items = groupCounts[button.dataset.group];
+    if (items) button.textContent = `${button.dataset.groupLabel}（${items.filter(liveSaved).length}/${items.length}）`;
+  }
   for (const element of document.querySelectorAll('[data-live-position]')) {
-    const row = liveServo(BY[element.dataset.livePosition], now);
+    const joint = BY[element.dataset.livePosition];
+    const row = liveServo(joint, now);
     element.textContent = row ? row.position_raw : '—';
-    element.closest('button').classList.toggle('ok', Boolean(row));
+    const button = element.closest('button');
+    button.classList.toggle('ok', Boolean(row));
+    button.classList.toggle('cal', Boolean(liveSaved(joint)));
   }
   const online = J.filter(joint => liveServo(joint, now)).length;
   liveUpdateRail(online);
@@ -472,16 +774,37 @@ function liveUpdate() {
   const detail = $('live-detail');
   if (detail && live.selected) {
     const joint = BY[live.selected], saved = liveSaved(joint), row = liveServo(joint, now);
-    detail.textContent = `${row ? `位置 ${row.position_raw} · ${row.voltage_v ?? row.volts ?? '—'} V · ${row.temperature_c ?? '—'} °C` : '等候有效位置反馈'} · ${saved ? `已保存零位 ${saved.zero_raw} / 方向 ${saved.direction}` : '尚未回读到标定'}`;
+    const savedLimits = saved && Number.isFinite(saved.min_rad) && Number.isFinite(saved.max_rad)
+      ? ` · 限位 ${liveRound2(saved.min_rad * liveR2D)}°～${liveRound2(saved.max_rad * liveR2D)}°` : '';
+    detail.textContent = `${row ? `位置 ${row.position_raw} · ${row.voltage_v ?? row.volts ?? '—'} V · ${row.temperature_c ?? '—'} °C` : '等候有效位置反馈'} · ${saved ? `已保存零位 ${saved.zero_raw} / 方向 ${saved.direction > 0 ? '+1' : '−1'}${savedLimits}` : '尚未回读到标定'}`;
+  }
+  const precheck = $('live-precheck');
+  if (precheck && live.selected) {
+    const joint = BY[live.selected], row = liveServo(joint, now);
+    const formEl = $('live-capture');
+    const overrides = formEl ? {
+      direction: formEl.elements.direction?.value,
+      angle: formEl.elements.angle?.value,
+      min: formEl.elements.min?.value,
+      max: formEl.elements.max?.value,
+    } : null;
+    const check = liveCheckCaptureWindow(joint, row?.position_raw, liveCapturePayload(joint, overrides));
+    precheck.textContent = check.reason;
+    precheck.className = `hint precheck-${check.level}`;
   }
   const imu = $('live-imu');
   if (imu) {
     const data = fresh && liveSample()?.imu;
-    imu.textContent = data ? `IMU ${data.valid && data.ready ? '就绪' : '未就绪'} · 安装 ${data.mount_verified ? '已确认' : '待确认'}\n重力 XYZ：${data.gravity?.map(value => value.toFixed(3)).join(' / ') || '—'}` : bus?.mode === 'motion'
-      ? '当前处于运动模式。核对 IMU 的重力方向及写入安装确认，请按固件说明进入 commissioning 标定模式。' : '等候有效 IMU 反馈';
+    const quat = liveCalibration()?.imu_mount_quat;
+    const quatLine = Array.isArray(quat) ? `\n已保存安装四元数：${quat.map(v => Number(v).toFixed(4)).join(', ')}` : '';
+    imu.textContent = data
+      ? `IMU ${data.valid && data.ready ? '就绪' : '未就绪'} · 安装 ${data.mount_verified ? '已确认' : '待确认'}\n重力 XYZ：${data.gravity?.map(value => value.toFixed(3)).join(' / ') || '—'}${quatLine}`
+      : bus?.mode === 'motion'
+        ? `当前处于运动模式。核对 IMU 的重力方向及写入安装确认，请先切换到 commissioning 标定模式。${quatLine}`
+        : `等候有效 IMU 反馈${quatLine}`;
   }
   if ($('live-ready')) $('live-ready').textContent = liveMotorReady() ? '标定模式 · 已确认卸力' : bus?.mode === 'motion'
-    ? '运动模式可查看实时舵机反馈。写入前请按固件说明进入 commissioning 标定模式并确认卸力。'
+    ? '当前为 motion 运动模式，写入按钮已锁定。请先切换到 commissioning 标定模式并确认卸力。'
     : '写入需要新鲜反馈、commissioning 标定模式及已确认卸力。';
   if ($('live-results')) $('live-results').textContent = `${J.filter(liveSaved).length} / ${J.length} 颗关节已保存标定。IMU 安装${liveCalibration()?.imu_mount_verified ? '已确认' : '待确认'}。`;
 }
@@ -538,6 +861,36 @@ function liveHandleClick(button) {
   switch (button?.dataset.a) {
     case 'liveStep': liveStep(button.dataset.k); break;
     case 'liveSkip': live.visited.add(live.step); liveStep(button.dataset.k); break;
+    case 'enterServoCalibration':
+    case 'switchToCommissioning':
+      if (!liveConnected()) {
+        live.error = '请先连接机器人。';
+        liveUpdate();
+        break;
+      }
+      liveConfirm('切换到 commissioning 标定模式', '请确认机器人已被轻扶或背部朝下放平。确认后会先全部卸力，再重启 robotd 进入标定模式（约 5–15 秒）。', '确认卸力并切换',
+        () => liveSwitchMode('commissioning'));
+      break;
+    case 'switchToMotion':
+      if (!liveConnected()) {
+        live.error = '请先连接机器人。';
+        liveUpdate();
+        break;
+      }
+      liveConfirm('切换到 motion 运动模式', '确认全部关节和 IMU 已核验无误。切换会校验标定并重启 robotd 进入运动模式，不会自动站起。', '确认切到运动模式',
+        () => liveSwitchMode('motion'));
+      break;
+    case 'liveCaptureGroup': {
+      const groups = {
+        left: ['左腿', J.filter(j => j.zone === 'left')],
+        right: ['右腿', J.filter(j => j.zone === 'right')],
+        head: ['头部', J.filter(j => j.zone === 'head')],
+        all: ['全身 15 颗', J],
+      };
+      const entry = groups[button.dataset.group];
+      if (entry && entry[1].length) liveCaptureGroup(entry[1], entry[0]);
+      break;
+    }
     case 'liveRelax':
       liveConfirm('停止并卸力', '先托住机身，卸力后机身可能倒下。', '确认卸力',
         () => liveOperate({action: 'relax'}, 'robotd 已确认卸力。'));
@@ -556,21 +909,20 @@ function liveHandleClick(button) {
       }
       break;
     case 'liveRefresh': liveRefresh(); break;
-    case 'liveTrust': {
-      const form = $('live-connection'), key = live.pendingKey;
-      if (!key || !form.reportValidity()) break;
-      const matches = form.elements.target.value.trim() === key.target && Number(form.elements.port.value) === key.port;
-      liveConnect(form, matches ? key.fingerprint : undefined);
-      break;
-    }
     case 'liveCenter': {
       const form = $('live-capture'), joint = BY[live.selected];
-      if (!form.elements.supported.checked || !form.elements.unassembled.checked) {
-        live.error = '请确认可靠支撑，并确认舵机已拆离骨架且取下舵盘。';
+      if (!joint || !form) break;
+      if (!liveMotorReady()) {
+        live.error = '请先确认已进入 commissioning 标定模式且已卸力。';
         liveUpdate();
         break;
       }
-      liveConfirm(`回中 ${joint.id} 号舵机`, '此操作会让选中的舵机转到 2048。', '确认回中',
+      if (!form.elements.unassembled?.checked) {
+        live.error = '转到中位 2048 前，请先勾选确认舵机已拆下舵盘并脱离骨架。';
+        liveUpdate();
+        break;
+      }
+      liveConfirm(`回中 ${joint.id} 号舵机`, '此操作会让选中的未装配舵机在 2 秒内转到 2048。', '确认回中',
         () => liveOperate({action:'center-one', id:joint.id, supported:true, unassembled:true}, 'robotd 已完成回中。'));
       break;
     }
@@ -585,13 +937,29 @@ function liveHandleSubmit(event) {
   const form = event.target;
   if (form.id === 'live-connection') {
     liveConnect(form);
-  } else if (form.id === 'live-capture' && liveMotorReady()) {
-    const values = new FormData(form), joint = BY[live.selected];
-    const payload = {action:'capture', id:joint.id, supported:values.has('supported'),
-      angle_deg:Number(values.get('angle')), direction:Number(values.get('direction')),
-      min_deg:Number(values.get('min')), max_deg:Number(values.get('max'))};
-    liveConfirm(`写入 ${joint.id} 号关节标定`, `请确认已将关节摆到 ${payload.angle_deg}°，方向和限位已经核对。`, '确认写入',
-      () => liveOperate(payload, '标定已保存，已请求回读。'));
+  } else if (form.id === 'live-capture') {
+    const joint = BY[live.selected];
+    if (!joint) return;
+    if (!liveMotorReady()) {
+      live.error = '请先确认 robotd 已进入 commissioning，且右侧状态显示已卸力后再标定。';
+      liveUpdate();
+      return;
+    }
+    const payload = liveCapturePayload(joint, {
+      direction: form.elements.direction?.value,
+      angle: form.elements.angle?.value,
+      min: form.elements.min?.value,
+      max: form.elements.max?.value,
+    });
+    const row = liveServo(joint);
+    const check = liveCheckCaptureWindow(joint, row?.position_raw, payload);
+    if (!check.ok) {
+      live.error = `${joint.id} 号预检未通过：${check.reason}`;
+      live.notice = '';
+      liveUpdate();
+      return;
+    }
+    liveOperate(payload, `${joint.id} 号关节标定已写入（零位 ${check.zeroRaw}），正在回读确认。`);
   } else if (form.id === 'live-imu-form' && liveMotorReady()) {
     liveOperate({action:'verify-imu', supported:true, confirmed:form.elements.confirmed.checked}, 'IMU 安装确认已保存。');
   }

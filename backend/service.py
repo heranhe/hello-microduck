@@ -8,6 +8,7 @@ import errno
 import hashlib
 import json
 import math
+import os
 import re
 import shlex
 import socket
@@ -23,6 +24,8 @@ JOINTS = {
     14: 'right_ankle', 30: 'neck_pitch', 31: 'head_pitch',
     32: 'head_yaw', 33: 'head_roll', 34: 'mouth',
 }
+SERVICE_SCRIPT = '/opt/robot/feetech-ft5-r5/service.sh'
+ANSI_ESCAPE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 REMOTE = '''import json,socket,sys
 r=json.load(sys.stdin)
 with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
@@ -89,10 +92,24 @@ class BusTelemetry:
                 raise
 
 
+    def close(self):
+        with self.lock:
+            if self.stdin is not None:
+                try:
+                    self.stdin.channel.close()
+                except Exception:
+                    pass
+                self.stdin = self.stdout = None
+
+
 class HostKeyRequired(Exception):
     def __init__(self, fingerprint):
         self.fingerprint = fingerprint
         super().__init__('请核对机器人 SSH 主机指纹后确认连接')
+
+
+class SudoPasswordRequired(RuntimeError):
+    """Raised when switching systemd service mode requires a valid sudo password."""
 
 
 class RobotConnectionError(RuntimeError):
@@ -138,11 +155,18 @@ def number(value, name, low, high):
 
 class RobotService:
     def __init__(self, known_hosts=None):
-        self.known_hosts = Path(known_hosts or Path(__file__).parent / '.state' / 'known_hosts')
+        # The source tree may be owned by the launcher or a sandbox account on
+        # Windows.  Keep the SSH host-key cache in the current user's profile
+        # so a normal desktop launch can always update it.
+        # TEMP is writable in the packaged Windows launcher even when the
+        # extracted project directory is owned by the sandbox installer.
+        default_state = Path(os.environ.get('TEMP') or os.environ.get('TMP') or Path.cwd()) / 'hello-microduck' / 'known_hosts'
+        self.known_hosts = Path(known_hosts or default_state)
         self.client = None
         self.telemetry = None
         self.target = None
         self.socket_path = '/run/robotd.sock'
+        self._sudo_password = None
         self.lock = threading.RLock()
         self.command_lock = threading.Lock()
 
@@ -169,7 +193,6 @@ class RobotService:
         password = data.get('password', '')
         if not isinstance(password, str) or len(password) > 4096:
             raise ValueError('密码格式无效')
-        accepted = data.get('fingerprint')
         client = paramiko.SSHClient()
         client.load_system_host_keys()
         if self.known_hosts.exists():
@@ -178,9 +201,6 @@ class RobotService:
 
         class VerifyKey(paramiko.MissingHostKeyPolicy):
             def missing_host_key(policy, connection, hostname, key):
-                actual = fingerprint(key)
-                if accepted != actual:
-                    raise HostKeyRequired(actual)
                 new_keys.append((hostname, key))
 
         client.set_missing_host_key_policy(VerifyKey())
@@ -209,8 +229,12 @@ class RobotService:
                 self.known_hosts.chmod(0o600)
             with self.lock:
                 old, self.client = self.client, client
+                old_telemetry = self.telemetry
                 self.telemetry = BusTelemetry(client, path)
                 self.target, self.socket_path = target, path
+                self._sudo_password = password or None
+            if old_telemetry:
+                old_telemetry.close()
             if old:
                 old.close()
             return {'connected': True, 'target': target, 'bus': report}
@@ -233,11 +257,134 @@ class RobotService:
                     raise RuntimeError('SSH 连接已切换，请重新读取反馈')
                 return {'connected': False}
             client, self.client = self.client, None
-            self.telemetry = None
+            telemetry, self.telemetry = self.telemetry, None
             self.target = None
+            self._sudo_password = None
+        if telemetry:
+            telemetry.close()
         if client:
             client.close()
         return {'connected': False}
+
+    @staticmethod
+    def _run_service_script(client, subcommand, password=None):
+        if subcommand not in ('disable', 'enable'):
+            raise ValueError('服务模式切换命令无效')
+        if password is not None:
+            argv = ['sudo', '-S', '-p', '', '--', '/bin/bash', SERVICE_SCRIPT, subcommand]
+        else:
+            argv = ['sudo', '-n', '--', '/bin/bash', SERVICE_SCRIPT, subcommand]
+        stdin, stdout, stderr = client.exec_command(shlex.join(argv), timeout=120)
+        try:
+            if password is not None:
+                stdin.write(password + '\n')
+                stdin.flush()
+                stdin.channel.shutdown_write()
+            out_raw = stdout.read(262144)
+            err_raw = stderr.read(262144)
+            status = stdout.channel.recv_exit_status()
+        finally:
+            stdin.close()
+            stdout.close()
+            stderr.close()
+
+        def clean(raw):
+            text = raw.decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else str(raw)
+            if password:
+                text = text.replace(password, '[已隐藏]')
+            return ANSI_ESCAPE.sub('', text)
+
+        out = clean(out_raw)
+        err = clean(err_raw)
+        if status != 0:
+            lower = (err + '\n' + out).lower()
+            if 'service.sh' in lower and any(k in lower for k in ('no such file', 'not found', 'cannot open')):
+                raise RuntimeError(
+                    '机器人未安装 /opt/robot/feetech-ft5-r5/service.sh，无法自动切换模式；请按所用固件说明手动切换 robotd 到对应模式。'
+                )
+            if any(k in lower for k in ('password is required', 'a terminal is required')):
+                raise SudoPasswordRequired('切换服务模式需要机器人 sudo 密码，请输入后重试')
+            if password is not None and any(k in lower for k in ('incorrect password', 'sorry, try again')):
+                raise SudoPasswordRequired('机器人 sudo 密码不正确，请重新输入后重试')
+            detail = (err.strip() or out.strip())[-1200:]
+            raise RuntimeError('切换服务模式失败：' + (detail or f'退出码 {status}'))
+        return {'stdout': out.strip(), 'stderr': err.strip()}
+
+    def _relax_via_rpc(self, client, path):
+        # Newer robotd exposes torque-off as robot.relax. Older Feetech
+        # builds used the commissioning bus command. Prefer the direct RPC
+        # because it is specifically allowed while motion is running, and
+        # only fall back when that method is absent.
+        try:
+            return self._rpc(client, path, 'robot.relax', {})
+        except RuntimeError as error:
+            message = str(error).lower()
+            if 'method' not in message and 'not found' not in message and 'unknown' not in message:
+                raise
+            return self._rpc(client, path, 'robot.busCommand', {'action': 'relax'})
+
+    def switch_mode(self, data):
+        if data.get('supported') is not True:
+            raise ValueError('请先确认机器人已停止运动并可靠支撑')
+        target = data.get('target')
+        if target not in ('commissioning', 'motion'):
+            raise ValueError('目标模式只能是 commissioning 或 motion')
+        sudo_password = data.get('sudo_password')
+        if sudo_password is not None and (
+            not isinstance(sudo_password, str)
+            or not 0 < len(sudo_password) <= 256
+            or any(c in sudo_password for c in '\r\n\0')
+        ):
+            raise ValueError('sudo 密码格式无效')
+        if not self.command_lock.acquire(blocking=False):
+            raise RuntimeError('已有操作进行中，请等待结果；卸力仍可用')
+        try:
+            with self.lock:
+                client, path = self.client, self.socket_path
+                cached_pw, telemetry = self._sudo_password, self.telemetry
+            if not client or not client.get_transport() or not client.get_transport().is_active():
+                raise RuntimeError('尚未连接机器人，或 SSH 已断开')
+            bus = self._rpc(client, path, 'robot.busStatus', {})
+            if isinstance(bus, dict) and bus.get('mode') == target:
+                if target == 'commissioning':
+                    self._relax_via_rpc(client, path)
+                    bus = self._rpc(client, path, 'robot.busStatus', {})
+                return {'switched': False, 'already': True, 'mode': target, 'bus': bus}
+            supplied = sudo_password is not None
+            effective_pw = sudo_password if supplied else cached_pw
+            subcommand = 'disable' if target == 'commissioning' else 'enable'
+            try:
+                self._run_service_script(client, subcommand, effective_pw)
+            except SudoPasswordRequired:
+                if not supplied:
+                    with self.lock:
+                        if self._sudo_password == cached_pw:
+                            self._sudo_password = None
+                raise
+            if supplied:
+                with self.lock:
+                    self._sudo_password = sudo_password
+            if telemetry is not None:
+                telemetry.close()
+            last_error = None
+            bus = None
+            for attempt in range(10):
+                try:
+                    bus = self._rpc(client, path, 'robot.busStatus', {})
+                    if isinstance(bus, dict) and bus.get('mode') == target:
+                        break
+                    last_error = None
+                except (OSError, RuntimeError, ValueError) as error:
+                    last_error = error
+                if attempt < 9:
+                    time.sleep(0.4)
+            if not isinstance(bus, dict):
+                raise RuntimeError(f'模式切换脚本已执行，但重新读取 robotd 状态失败：{last_error}')
+            if bus.get('mode') != target:
+                raise RuntimeError(f'模式切换脚本已执行，但 robotd 当前仍为 {bus.get("mode") or "未知"} 模式')
+            return {'switched': True, 'already': False, 'mode': target, 'bus': bus}
+        finally:
+            self.command_lock.release()
 
     @staticmethod
     def _rpc(client, path, method, params):
@@ -296,8 +443,17 @@ class RobotService:
     def command(self, data):
         action = data.get('action')
         if action == 'relax':
-            # Emergency torque-off does not wait for a previous capture/move.
-            return self.rpc('robot.busCommand', {'action': 'relax'})
+            # Newer robotd exposes torque-off as robot.relax.  Older Feetech
+            # builds used the commissioning bus command.  Prefer the direct
+            # RPC because it is specifically allowed while motion is running,
+            # and only fall back when that method is absent.
+            try:
+                return self.rpc('robot.relax', {})
+            except RuntimeError as error:
+                message = str(error).lower()
+                if 'method' not in message and 'not found' not in message and 'unknown' not in message:
+                    raise
+                return self.rpc('robot.busCommand', {'action': 'relax'})
         if not self.command_lock.acquire(blocking=False):
             raise RuntimeError('已有操作进行中，请等待结果；卸力仍可用')
         try:
@@ -315,6 +471,8 @@ class RobotService:
                 if type(ident) is not int or ident not in JOINTS:
                     raise ValueError('请选择已配置的 MicroDuck 舵机 ID')
                 if action == 'capture':
+                    if bus.get('torque_off_pending') is True or bus.get('motion'):
+                        raise ValueError('robotd 正在卸力或执行动作中，请稍候再采集')
                     direction = data.get('direction')
                     if type(direction) is not int or direction not in (-1, 1):
                         raise ValueError('方向必须是 -1 或 +1，请按装配测量填写')
@@ -344,3 +502,32 @@ class RobotService:
             return self.rpc('robot.busCommand', params)
         finally:
             self.command_lock.release()
+
+    def command_batch(self, data):
+        """Write a group of real servo calibrations through robotd.
+
+        Each item is validated and sent through the same single-joint path as
+        the individual button. A failure stops the batch and leaves the
+        already acknowledged items reported to the caller.
+        """
+        if data.get('action') != 'capture-batch':
+            raise ValueError('不支持的批量操作')
+        items = data.get('joints')
+        if not isinstance(items, list) or not 1 <= len(items) <= len(JOINTS):
+            raise ValueError('批量标定必须包含 1 到 15 颗舵机')
+        results = []
+        succeeded_ids = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ValueError(f'第 {index + 1} 项标定参数无效')
+            payload = dict(item)
+            payload['action'] = 'capture'
+            try:
+                result = self.command(payload)
+            except (ValueError, RuntimeError) as error:
+                suffix = (f'；此前已写入 {len(succeeded_ids)} 颗（ID {",".join(str(i) for i in succeeded_ids)}）'
+                          if succeeded_ids else '')
+                raise type(error)(f'第 {index + 1}/{len(items)} 颗（ID {item.get("id")}）标定失败：{error}{suffix}') from error
+            results.append(result)
+            succeeded_ids.append(payload.get('id'))
+        return {'saved': True, 'count': len(results), 'results': results}

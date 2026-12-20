@@ -377,6 +377,13 @@ ul.plain li.go::before{content:"…";color:var(--act)}
 #live-connection-action:disabled{opacity:.4;cursor:default}
 #link.live-status{color:var(--muted)}#link.live-connected{color:var(--good)}
 #live-relax{color:var(--bad)}#live-relax:disabled{opacity:.4;cursor:default}
+.sv.cal b::after{content:"✓";margin-left:3px;color:var(--good);font-weight:700}
+.mode-actions{display:grid;gap:8px}
+.adv-box{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+.adv-box summary{cursor:pointer;font-size:13px;color:var(--muted)}
+.adv-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.adv-grid select{width:100%;padding:9px 10px;background:var(--surface);border:2px solid var(--line);border-radius:0;font:14px/1.4 var(--mono);color:var(--ink)}
+.precheck-bad{color:var(--bad)}.precheck-warn{color:var(--warn)}.precheck-ok{color:var(--good)}
 @media(max-width:420px){.brandbox{flex:1 1 100%}}
 </style>
 
@@ -437,7 +444,7 @@ function toast(msg,kind='ok'){
 const J=[
  ['left_hip_yaw',20,'左髋转向','left',1,-25,30],['left_hip_roll',21,'左髋侧摆','left',1,-22,22],['left_hip_pitch',22,'左髋前后','left',1,-90,90],['left_knee',23,'左膝','left',1,-90,90],['left_ankle',24,'左踝','left',1,-90,90],
  ['right_hip_yaw',10,'右髋转向','right',-1,-30,25],['right_hip_roll',11,'右髋侧摆','right',-1,-22,22],['right_hip_pitch',12,'右髋前后','right',-1,-90,90],['right_knee',13,'右膝','right',-1,-90,90],['right_ankle',14,'右踝','right',-1,-90,90],
- ['neck_pitch',30,'脖子前后','head',1,-90,60],['head_pitch',31,'头部点头','head',1,-90,90],['head_yaw',32,'头部左右转','head',1,-170,170],['head_roll',33,'头部侧歪','head',1,-25,25],['mouth',34,'嘴','head',1,-5,18],
+ ['neck_pitch',30,'脖子前后','head',1,-90,60],['head_pitch',31,'头部点头','head',1,-90,90],['head_yaw',32,'头部左右转','head',1,-170,170],['head_roll',33,'头部侧歪','head',1,-25,25],['mouth',34,'嘴','head',1,-5,30],
 ].map(([key,id,label,zone,dir,lo,hi])=>({key,id,label,zone,dir,lo,hi}));
 const BY=Object.fromEntries(J.map(j=>[j.key,j]));
 const SHORT={left_hip_yaw:'转向',left_hip_roll:'侧摆',left_hip_pitch:'前后',left_knee:'膝',left_ankle:'踝',right_hip_yaw:'转向',right_hip_roll:'侧摆',right_hip_pitch:'前后',right_knee:'膝',right_ankle:'踝',neck_pitch:'脖子',head_pitch:'点头',head_yaw:'转头',head_roll:'歪头',mouth:'嘴'};
@@ -448,6 +455,8 @@ const inZone=z=>J.filter(j=>j.zone===z);
 const D2R=Math.PI/180,R2D=180/Math.PI,K=2*Math.PI/4096;
 const HOME={left_hip_roll:-5,left_hip_pitch:-26.24,left_knee:-.28,left_ankle:25.95,neck_pitch:20,head_pitch:20,right_hip_roll:5,right_hip_pitch:26.24,right_knee:.28,right_ankle:-25.95};
 const SIT={left_hip_pitch:-30,left_knee:60,neck_pitch:58,head_pitch:52,right_hip_pitch:30,right_knee:-60};
+// 舵机标定页使用连接步骤里的零位参考，各关节角度均为 0，不跟随实时反馈或 HOME 站姿变化。
+const CALIBRATION_ZERO_POSE=Object.fromEntries(J.map(j=>[j.key,0]));
 
 // ───────── 标定计算（正式版也用这段）：q = direction × (raw − zero) × 2π/4096 ─────────
 const MARGIN_MEASURED=2*D2R; // 实测限位留 2°，占位值，要实机确认
@@ -521,14 +530,14 @@ const LESSONS=[
 // ───────── 流程状态 ─────────
 const S={trim:{},history:[],tune:null,recal:null,diagnosis:'turn',sens:{skipped:{camera:false,tof:false},t0:0,key:'',last:0,frames:0,camOk:false,camIssue:false,tofOk:false,seenFree:false,handUntil:0},flipped:{},manual:null,manualOpen:false,limitErr:null,ok:{},conn:{sub:'form',addr:'radxa@microduck.local',err:null,stage:0,up:false},step:'connect',fault:'none',scan:0,cal:presetCal(),zero:{},queue:[],i:0,phase:'a',zoneI:0,poseErr:null,poseOff:false,locked:{},redo:null,tryOnly:false,imuI:0,imuErr:null,tryI:0,drill:null,tryBad:null,fixed:[],tryK:null,standSub:'ready',standT:0,wrong:null,short:null,autoAll:false,torque:false,start:{},hover:null,pin:null,scanning:false,poseOpen:false,issueKey:'',
   pad:{sub:'ready',i:0,skipped:false,hint:null,seen:{}},padMode:'stand',anim:null};
-const STEPS=['连接','检查','摆零位','姿态传感器','摄像头 / ToF','试站','手柄']; // 步骤条上的短名；全称见 NAME
+const STEPS=['连接','检查','舵机标定','姿态传感器','摄像头 / ToF','试站','手柄']; // 步骤条上的短名；全称见 NAME
 const stepNo=()=>STEP_KEYS.indexOf(S.step==='stand'?'try':S.step==='follow'?'pose':S.step);
 // ───── 步骤跳转：步骤条可以点。哪些步骤必须先做完，只改下面这张表 ─────
 const STEP_KEYS=['connect','check','pose','imu','sensors','try','pad'];
 const OPTIONAL=new Set(['sensors','pad']);
 const isSensor=k=>k==='sensors';
 const sensorResolved=k=>(k==='camera'?S.sens.camOk:S.sens.tofOk)||S.sens.skipped[k];
-const NAME={connect:'连接',check:'检查',pose:'摆零位',imu:'姿态传感器校准',try:'试站',pad:'手柄',done:'完成',sensors:'摄像头 / ToF',camera:'摄像头',tof:'ToF 检查'};
+const NAME={connect:'连接',check:'检查',pose:'舵机标定',imu:'姿态传感器校准',try:'试站',pad:'手柄',done:'完成',sensors:'摄像头 / ToF',camera:'摄像头',tof:'ToF 检查'};
 const NEEDS={
   connect:[],
   sensors:['connect'],
@@ -1397,7 +1406,7 @@ function drawLabels(){
 }
 
 // ───────── 3D：网格、材质、灯光都照官方模拟器的做法 ─────────
-let ROOMENV=null,T=null,R=null,scene,cam,place,tiltG,arrowP,arrowN,jawPivot=null,jawAxis=null,NODES={},SOLES=[],ALL=[],HOT=null,RED=null,fadeDirty=true,ghostTint=null,floorBox=null,lastCz=null,padYaw=0,lastClear=-1,lastClearS=-1;
+let ROOMENV=null,T=null,R=null,scene,cam,place,tiltG,arrowP,arrowN,jawPivot=null,jawAxis=null,NODES={},SOLES=[],ALL=[],HOT=null,RED=null,fadeDirty=true,ghostTint=null,floorBox=null,headPad=null,lastCz=null,padYaw=0,lastClear=-1,lastClearS=-1;
 const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const view={off:0,usable:1,az:0,el:0,look:null,cur:{az:.62,el:.14,ty:.125,zoom:.84},tgt:{az:.62,el:.14,ty:.125,zoom:.84}};
 // 官方 classic 配色（线性空间）：color, roughness, metalness
@@ -1437,6 +1446,7 @@ async function initThree(){
     vertexShader:'varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}',
     fragmentShader:'varying vec3 vW;uniform float uCell,uSection,uFade;uniform vec3 uCellColor,uSectionColor;float prof(float g){float c=1.-smoothstep(0.,1.8,g);float h=1.-smoothstep(0.,7.,g);return c+h*h*.22;}float line(vec2 p,float s){vec2 r=p/s;vec2 g=abs(fract(r-.5)-.5)/fwidth(r);return prof(min(g.x,g.y));}void main(){float c=line(vW.xz,uCell);float s=line(vW.xz+.5*uSection,uSection);float d=length(vW.xz);float f=pow(clamp(1.-d/uFade,0.,1.),1.6);vec3 col=mix(uCellColor,uSectionColor,clamp(s,0.,1.));float a=min(max(s*.6,c*.4)*f,1.);gl_FragColor=vec4(col,a);}'});
   const grid=new T.Mesh(new T.PlaneGeometry(6,6),gridMat);grid.rotation.x=-Math.PI/2;grid.renderOrder=-4;scene.add(grid);
+  // 头部支撑由用户用书本或平整物体完成，模型不叠加方块，避免遮挡头部零件。
   place=new T.Group();scene.add(place);
   const world=new T.Group();world.rotation.x=-Math.PI/2;place.add(world);
   tiltG=new T.Group();world.add(tiltG);
@@ -1658,32 +1668,45 @@ function poseFor(t,now){
   }
   return q;
 }
-let sceneNeedsDraw=true,lastScenePose=null,lastViewAz=null,lastViewEl=null;
+let sceneNeedsDraw=true,lastScenePose=null,lastViewAz=null,lastViewEl=null,lastLiveStep=null;
 function drawScene(t,now){
   if(!R||!NODES.mouth)return;
-  const real=inLiveMode(),q=real?liveModelPose(now):poseFor(t,now);
+  const real=inLiveMode(),lyingCalibrationPose=real&&live.step==='pose';
+  const q=lyingCalibrationPose?CALIBRATION_ZERO_POSE:(real?liveModelPose(now):poseFor(t,now));
   const c=view.cur,g=view.tgt;
   const poseChanged=q!==lastScenePose;
+  const liveStepChanged=real&&live.step!==lastLiveStep;
   const movingCamera=Math.abs(c.az-g.az)+Math.abs(c.el-g.el)+Math.abs(c.ty-g.ty)+Math.abs(c.zoom-g.zoom)>.001;
-  if(real&&!poseChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
+  if(real&&!poseChanged&&!liveStepChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
   if(real)arrowKey=null;
   if(poseChanged)J.forEach(j=>{const n=nodeOf(j.key);if(n)n.pivot.quaternion.setFromAxisAngle(n.axis,q[j.key])});
   setArrow(arrowKey,arrowPos);
   tickFade();
-  if(poseChanged){
-    tiltG.rotation.set(real?0:-sim.tilt.r*D2R,real?0:sim.tilt.p*D2R,0);
+  if(poseChanged||liveStepChanged){
+    // 标零位时沿机身横轴向后放平，便于按 iOS 项目中的躺姿检查各关节。
+    // 这里只改变浏览器里的参考模型，不会向机器人发送运动指令。
+    // 底层模型已有坐标校正，负向翻转后背部朝下，避免脸部着地。
+    tiltG.rotation.set(real?0:-sim.tilt.r*D2R,lyingCalibrationPose?-90*D2R:real?0:sim.tilt.p*D2R,0);
     place.rotation.y=real?0:padYaw;
     // 关节姿态改变时，重新把鞋底对齐地面。
     place.position.y=0;place.updateWorldMatrix(true,true);
     floorBox.makeEmpty();SOLES.forEach(m=>floorBox.expandByObject(m));
     if(isFinite(floorBox.min.y))place.position.y=-floorBox.min.y;
+    if(headPad)headPad.visible=false;
+    lastLiveStep=real?live.step:null;
   }
   const e=.06;c.az+=(g.az-c.az)*e;c.el+=(g.el-c.el)*e;c.ty+=(g.ty-c.ty)*e;c.zoom+=(g.zoom-c.zoom)*e;
-  // 窄屏时按宽度退远，保证整只 MicroDuck 不被裁掉
-  const fit=Math.max(.92,.42/(.573*Math.max(view.usable,.1)));
-  const az=c.az+view.az,el=c.el+view.el,dist=fit*c.zoom;
-  cam.position.set(Math.sin(az)*Math.cos(el)*dist,c.ty+Math.sin(el)*dist,Math.cos(az)*Math.cos(el)*dist);
-  view.look.set(0,c.ty,0);cam.lookAt(view.look);
+  const frameBox=new T.Box3().setFromObject(place),frameCenter=frameBox.getCenter(new T.Vector3()),frameSize=frameBox.getSize(new T.Vector3());
+  // 按模型实际尺寸和窗口比例计算距离，保证完整模型都留在视口内。
+  const verticalFov=cam.fov*D2R;
+  const verticalDistance=frameSize.y/(2*Math.tan(verticalFov/2));
+  const horizontalDistance=frameSize.x/(2*Math.tan(verticalFov/2)*Math.max(cam.aspect,.1));
+  const fitDistance=Math.max(.92,verticalDistance,horizontalDistance)*1.28;
+  // 保留鼠标拖动的俯仰角。之前这里漏掉了 view.el，导致拖动只能绕竖直轴旋转。
+  const az=c.az+view.az,el=c.el+view.el,dist=fitDistance*c.zoom;
+  const focusY=frameCenter.y+c.ty;
+  cam.position.set(frameCenter.x+Math.sin(az)*Math.cos(el)*dist,focusY+Math.sin(el)*dist,frameCenter.z+Math.cos(az)*Math.cos(el)*dist);
+  view.look.set(frameCenter.x,focusY,frameCenter.z);cam.lookAt(view.look);
   cam.updateMatrixWorld();
   R.render(scene,cam);
   drawLabels();

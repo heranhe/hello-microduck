@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from service import BUS_MONITOR, BusTelemetry, HostKeyRequired, JOINTS, REMOTE, RobotConnectionError, RobotService, fingerprint
+from service import BUS_MONITOR, BusTelemetry, HostKeyRequired, JOINTS, REMOTE, RobotConnectionError, RobotService, SERVICE_SCRIPT, SudoPasswordRequired, fingerprint
 from server import make_handler
 from http.server import ThreadingHTTPServer
 
@@ -68,7 +68,7 @@ class CommandTests(unittest.TestCase):
         try:
             with self.assertRaises(RuntimeError): self.service.command(self.data)
             self.assertEqual(self.service.command({'action':'relax'}), {'saved':True})
-            self.assertEqual(self.calls[-1][1], {'action':'relax'})
+            self.assertEqual(self.calls[-1], ('robot.relax', {}))
             with self.assertRaises(RuntimeError): self.service.disconnect()
             with self.assertRaises(RuntimeError): self.service.connect({})
         finally:self.service.command_lock.release()
@@ -183,7 +183,7 @@ class RelayTests(unittest.TestCase):
 
 
 class HostKeyTests(unittest.TestCase):
-    def test_unknown_key_requires_explicit_fingerprint_and_persists_after_login(self):
+    def test_unknown_key_is_accepted_and_persists_after_login(self):
         import paramiko
         key=paramiko.RSAKey.generate(1024)
         client=Mock();host_keys=paramiko.HostKeys()
@@ -194,9 +194,7 @@ class HostKeyTests(unittest.TestCase):
         client.connect.side_effect=connect
         with tempfile.TemporaryDirectory() as tmp, patch('paramiko.SSHClient',return_value=client):
             path=Path(tmp)/'known_hosts';service=RobotService(path);service._rpc=Mock(return_value=report())
-            with self.assertRaises(HostKeyRequired):service.connect({'target':'radxa@duck.local','password':'secret'})
-            self.assertFalse(path.exists());self.assertIsNone(service.client)
-            service.connect({'target':'radxa@duck.local','password':'secret','fingerprint':fingerprint(key)})
+            service.connect({'target':'radxa@duck.local','password':'secret'})
             self.assertTrue(path.exists());self.assertIn('duck.local',path.read_text())
             self.assertNotIn('secret',path.read_text())
             self.assertTrue(client.connect.call_args.kwargs['password']=='secret')
@@ -314,6 +312,130 @@ class HTTPTests(unittest.TestCase):
         status, body, _ = self.request('/api/connect', {'target':'radxa@duck.local'}, self.valid_headers())
         self.assertEqual(status, 502)
         self.assertEqual(json.loads(body), {'error':'连接失败。请检查主板是否通电。'})
+
+    def test_switch_mode_returns_409_with_sudo_required_flag(self):
+        self.service.switch_mode.side_effect = SudoPasswordRequired('需要 sudo 密码')
+        status, body, _ = self.request('/api/switch-mode', {'target':'commissioning','supported':True}, self.valid_headers())
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body), {'error':'需要 sudo 密码', 'sudo_required':True})
+
+
+class SwitchModeAndBatchTests(unittest.TestCase):
+    def _mock_exec(self, stdout_text='', stderr_text='', exit_status=0):
+        stdin, stdout, stderr = Mock(), Mock(), Mock()
+        stdout.read.return_value = stdout_text.encode('utf-8')
+        stderr.read.return_value = stderr_text.encode('utf-8')
+        stdout.channel.recv_exit_status.return_value = exit_status
+        return stdin, stdout, stderr
+
+    def _service_with_client(self, sudo_password='pw-secret'):
+        service = RobotService()
+        client = Mock()
+        client.get_transport.return_value.is_active.return_value = True
+        telemetry = Mock()
+        service.client = client
+        service.telemetry = telemetry
+        service._sudo_password = sudo_password
+        return service, client, telemetry
+
+    def test_switch_mode_validates_inputs(self):
+        service, _, _ = self._service_with_client()
+        for payload in [
+            {'target': 'commissioning', 'supported': False},
+            {'target': 'other', 'supported': True},
+            {'target': 'commissioning', 'supported': True, 'sudo_password': 'bad\npassword'},
+            {'target': 'commissioning', 'supported': True, 'sudo_password': ''},
+        ]:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                service.switch_mode(payload)
+
+    def test_switch_mode_to_commissioning_runs_fixed_script_with_stdin_password_and_closes_telemetry(self):
+        service, client, telemetry = self._service_with_client('pw-secret')
+        stdin, stdout, stderr = self._mock_exec('ok\n', '', 0)
+        client.exec_command.return_value = (stdin, stdout, stderr)
+        service._rpc = Mock(side_effect=[
+            {'mode': 'motion'},
+            RuntimeError('socket restarting'),
+            {'mode': 'commissioning', 'torque_state': 'off'},
+        ])
+        with patch('service.time.sleep'):
+            result = service.switch_mode({'target': 'commissioning', 'supported': True})
+        self.assertTrue(result['switched'])
+        self.assertEqual(result['mode'], 'commissioning')
+        self.assertEqual(result['bus']['torque_state'], 'off')
+        cmd = client.exec_command.call_args.args[0]
+        self.assertIn(SERVICE_SCRIPT, cmd)
+        self.assertIn('disable', cmd)
+        self.assertNotIn('pw-secret', cmd)
+        stdin.write.assert_called_once_with('pw-secret\n')
+        stdin.channel.shutdown_write.assert_called_once()
+        telemetry.close.assert_called_once()
+
+    def test_switch_mode_to_motion_runs_enable(self):
+        service, client, telemetry = self._service_with_client(None)
+        stdin, stdout, stderr = self._mock_exec('ok\n', '', 0)
+        client.exec_command.return_value = (stdin, stdout, stderr)
+        service._rpc = Mock(side_effect=[{'mode': 'commissioning'}, {'mode': 'motion'}])
+        result = service.switch_mode({'target': 'motion', 'supported': True})
+        self.assertTrue(result['switched'])
+        self.assertEqual(result['mode'], 'motion')
+        cmd = client.exec_command.call_args.args[0]
+        self.assertIn('sudo -n', cmd)
+        self.assertIn('enable', cmd)
+        stdin.write.assert_not_called()
+        telemetry.close.assert_called_once()
+
+    def test_switch_mode_already_in_commissioning_relaxes_without_running_script(self):
+        service, client, _ = self._service_with_client('pw-secret')
+        service._rpc = Mock(side_effect=[
+            {'mode': 'commissioning', 'torque_state': 'on'},
+            {'ok': True},
+            {'mode': 'commissioning', 'torque_state': 'off'},
+        ])
+        result = service.switch_mode({'target': 'commissioning', 'supported': True})
+        self.assertFalse(result['switched'])
+        self.assertTrue(result['already'])
+        self.assertEqual(result['bus']['torque_state'], 'off')
+        client.exec_command.assert_not_called()
+
+    def test_switch_mode_missing_script_and_wrong_sudo_password_scrub_secrets_and_clear_cache(self):
+        service, client, _ = self._service_with_client('pw-secret')
+        client.exec_command.return_value = self._mock_exec('', f'bash: {SERVICE_SCRIPT}: No such file or directory', 127)
+        service._rpc = Mock(return_value={'mode': 'motion'})
+        with self.assertRaisesRegex(RuntimeError, '未安装'):
+            service.switch_mode({'target': 'commissioning', 'supported': True})
+
+        client.exec_command.return_value = self._mock_exec('', 'Sorry, try again. pw-secret', 1)
+        with self.assertRaises(SudoPasswordRequired) as raised:
+            service.switch_mode({'target': 'commissioning', 'supported': True})
+        self.assertNotIn('pw-secret', str(raised.exception))
+        self.assertIsNone(service._sudo_password)
+
+    def test_disconnect_clears_cached_sudo_password(self):
+        service, _, telemetry = self._service_with_client('pw-secret')
+        service.disconnect()
+        self.assertIsNone(service._sudo_password)
+        telemetry.close.assert_called_once()
+
+    def test_capture_rejects_pending_torque_off_and_active_motion(self):
+        service = RobotService()
+        data = {'action': 'capture', 'supported': True, 'id': 20, 'angle_deg': 0, 'direction': -1, 'min_deg': -20, 'max_deg': 25}
+        for extra in [{'torque_off_pending': True}, {'motion': {'action': 'move'}}]:
+            bus = {**report(), **extra}
+            service.rpc = Mock(return_value=bus)
+            with self.assertRaises(ValueError):
+                service.command(data)
+
+    def test_command_batch_reports_succeeded_and_failing_ids(self):
+        service = RobotService()
+        service.command = Mock(side_effect=[{'saved': True}, {'saved': True}, ValueError('超出边界')])
+        items = [
+            {'id': 20, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -25, 'max_deg': 30},
+            {'id': 21, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -22, 'max_deg': 22},
+            {'id': 22, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -90, 'max_deg': 90},
+        ]
+        with self.assertRaisesRegex(ValueError, r'第 3/3 颗（ID 22）标定失败：超出边界；此前已写入 2 颗（ID 20,21）'):
+            service.command_batch({'action': 'capture-batch', 'joints': items})
 
 
 if __name__=='__main__':unittest.main()

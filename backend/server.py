@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from service import HostKeyRequired, RobotConnectionError, RobotService
+from service import HostKeyRequired, RobotConnectionError, RobotService, SudoPasswordRequired
 
 STATIC = Path(__file__).with_name('static')
 GUIDE = STATIC.parent.parent / 'tool' / 'calibration.html'
@@ -92,12 +92,16 @@ def make_handler(service, token):
                     raise ValueError('请求格式无效')
                 routes = {'/api/connect': service.connect, '/api/disconnect': lambda d: service.disconnect(),
                           '/api/status': lambda d: service.status(), '/api/calibration': lambda d: service.calibration(),
-                          '/api/command': service.command}
+                          '/api/command': service.command,
+                          '/api/command-batch': service.command_batch,
+                          '/api/switch-mode': service.switch_mode}
                 if self.path not in routes:
                     return self.reply(404, {'error': '不支持的接口'})
                 self.reply(200, {'result': routes[self.path](data)})
             except HostKeyRequired as error:
                 self.reply(409, {'error': str(error), 'fingerprint': error.fingerprint})
+            except SudoPasswordRequired as error:
+                self.reply(409, {'error': str(error), 'sudo_required': True})
             except RobotConnectionError as error:
                 self.reply(502, {'error': str(error)})
             except ValueError as error:

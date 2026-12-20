@@ -41,6 +41,7 @@ function fixture({calibrationResponse, statusResponse, sessionResponse} = {}) {
       }
       return {ok:true, json:async () => ({result:report()})};
     },
+    localStorage: {getItem(){return 'local-fixture-example'}, setItem(){}},
     FormData: class {get(key) {return ({target:'radxa@fixture.local',port:'22',socket:'/run/robotd.sock',password:'local-fixture-example'})[key]}},
   });
   vm.runInContext(source, context);
@@ -215,4 +216,98 @@ test('motion mode reads native joint positions without a commissioning last_samp
   assert.equal(run('liveServo(J[0])'), null);
   run('live.report.bus.fresh_sample = true; live.report.bus.native.sample_age_ms = null');
   assert.equal(run('liveServo(J[0])'), null);
+});
+
+test('relax in motion mode succeeds cleanly without a mode error', async () => {
+  const requests = [];
+  let now = 1000;
+  const joint = {id: 20, key: 'left_hip_yaw', zone: 'left', dir: 1, lo: -25, hi: 30};
+  const context = vm.createContext({
+    K: Math.PI * 2 / 4096, J: [joint], reduced: false, render(){}, $(){return null}, AbortSignal,
+    performance: {now: () => now}, setInterval(){},
+    isBusy(){return false}, tuneDirty(){return false}, S: {pad: {sub: 'ready'}},
+    fetch: async (route, options) => {
+      const body = options.body && JSON.parse(options.body);
+      requests.push({route, body});
+      if (route === '/api/session') return {ok:true, json:async () => ({mode:'real', token:'t'})};
+      if (route === '/api/command') return {ok:true, json:async () => ({result:{ok:true, torque:'off'}})};
+      if (route === '/api/calibration') return {ok:true, json:async () => ({result:{calibration:{joints:[]}}})};
+      return {ok:true, json:async () => ({result:{
+        connected: true, target: 'radxa@fixture.local',
+        bus: {mode: 'motion', phase: 'control', fresh_sample: true, native: {
+          sample_age_ms: 10, torque_state_confirmed: false,
+          joints: [{id: 20, name: joint.key, position_raw: 2048, position_rad: 0, feedback_fresh: true, sample_age_ms: 10}],
+        }},
+      }})};
+    },
+    localStorage: {getItem(){return 'local-fixture-example'}, setItem(){}},
+  });
+  vm.runInContext(source, context);
+  const run = input => vm.runInContext(input, context);
+  run('liveUpdate = () => {}');
+  await run('liveStart()');
+  await run(`liveOperate({action:'relax'}, 'robotd 已确认卸力。')`);
+  assert.equal(run('live.error'), '');
+  assert.equal(run('live.notice'), 'robotd 已确认卸力。');
+  assert.equal(requests.find(r => r.route === '/api/command').body.action, 'relax');
+});
+
+test('liveSwitchMode calls /api/switch-mode and transitions to commissioning', async () => {
+  const requests = [];
+  let mode = 'motion';
+  let now = 1000;
+  const joint = {id: 20, key: 'left_hip_yaw', zone: 'left', dir: 1, lo: -25, hi: 30};
+  const context = vm.createContext({
+    K: Math.PI * 2 / 4096, J: [joint], reduced: false, render(){}, $(){return null}, AbortSignal,
+    performance: {now: () => now}, setInterval(){},
+    isBusy(){return false}, tuneDirty(){return false}, S: {pad: {sub: 'ready'}},
+    fetch: async (route, options) => {
+      const body = options.body && JSON.parse(options.body);
+      requests.push({route, body});
+      if (route === '/api/session') return {ok:true, json:async () => ({mode:'real', token:'t'})};
+      if (route === '/api/switch-mode') {
+        mode = body.target;
+        return {ok:true, json:async () => ({result:{switched:true, already:false, mode, bus:{mode, torque_state:'off', updated_at_us:1000, last_sample:{at_us:990, servos:[{id:20, joint:joint.key, position_raw:2048}]}}}})};
+      }
+      if (route === '/api/calibration') return {ok:true, json:async () => ({result:{calibration:{joints:[]}}})};
+      return {ok:true, json:async () => ({result:{
+        connected: true, target: 'radxa@fixture.local',
+        bus: {mode, torque_state: mode === 'commissioning' ? 'off' : undefined, updated_at_us: 1000,
+          last_sample: {at_us: 990, servos: [{id: 20, joint: joint.key, position_raw: 2048}]}},
+      }})};
+    },
+    localStorage: {getItem(){return 'local-fixture-example'}, setItem(){}},
+  });
+  vm.runInContext(source, context);
+  const run = input => vm.runInContext(input, context);
+  run('liveUpdate = () => {}');
+  await run('liveStart()');
+  await run(`liveSwitchMode('commissioning')`);
+  assert.equal(run('live.report.bus.mode'), 'commissioning');
+  assert.equal(run('live.error'), '');
+  assert.deepEqual(requests.find(r => r.route === '/api/switch-mode').body, {target:'commissioning', supported:true});
+});
+
+test('liveCapturePayload preserves saved direction and limits and liveCheckCaptureWindow validates boundaries', () => {
+  const {run} = fixture();
+  run(`
+    globalThis.HOME = {left_ankle: 25.95, head_yaw: 0};
+    globalThis.mouth = {id: 34, key: 'mouth', zone: 'head', dir: 1, lo: -5, hi: 30};
+    globalThis.ankle = {id: 24, key: 'left_ankle', zone: 'left', dir: 1, lo: -90, hi: 90};
+    globalThis.headYaw = {id: 32, key: 'head_yaw', zone: 'head', dir: 1, lo: -170, hi: 170};
+    live.calibration = {calibration: {joints: [
+      {id: 24, calibrated: true, zero_raw: 2163, direction: -1, min_rad: -70 * Math.PI / 180, max_rad: 70 * Math.PI / 180},
+    ]}};
+  `);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(run('liveCapturePayload(ankle)'))), {
+    action: 'capture', id: 24, supported: true, angle_deg: 0, direction: -1, min_deg: -70, max_deg: 70,
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(run('liveCapturePayload(mouth)'))), {
+    action: 'capture', id: 34, supported: true, angle_deg: 0, direction: 1, min_deg: -5, max_deg: 30,
+  });
+  assert.equal(run('liveCheckCaptureWindow(ankle, -10, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).ok'), false);
+  assert.equal(run('liveCheckCaptureWindow(ankle, 200, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).ok'), false);
+  assert.equal(run('liveCheckCaptureWindow(ankle, 2048, {angle_deg:0, direction:-1, min_deg:-20, max_deg:20}).ok'), false);
+  assert.equal(run('liveCheckCaptureWindow(headYaw, 1950, {angle_deg:0, direction:-1, min_deg:-170, max_deg:170}).level'), 'warn');
+  assert.equal(run('liveCheckCaptureWindow(ankle, 2163, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).level'), 'ok');
 });
