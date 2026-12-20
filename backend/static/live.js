@@ -1,9 +1,39 @@
 'use strict';
 
 // This adapter is loaded by the local service only. The demo keeps its own state.
+const DEFAULT_SSH_PASSWORD = '123456789abc';
+const STORAGE_KEYS = {
+  target: 'hello-microduck-target',
+  port: 'hello-microduck-port',
+  socket: 'hello-microduck-socket',
+  password: 'hello-microduck-ssh-password',
+  remember: 'hello-microduck-remember',
+  autologin: 'hello-microduck-autologin',
+};
+function liveReadStore(key) {
+  try { return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null; }
+  catch (_) { return null; }
+}
+function liveWriteStore(key, value) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(value));
+  } catch (_) {}
+}
+const liveSavedRemember = () => liveReadStore(STORAGE_KEYS.remember) !== '0';
+const liveSavedPassword = () => {
+  if (!liveSavedRemember()) return DEFAULT_SSH_PASSWORD;
+  const stored = liveReadStore(STORAGE_KEYS.password);
+  return stored != null && stored !== '' ? stored : DEFAULT_SSH_PASSWORD;
+};
 const live = {
-  mode: true, step: 'connect', selected: null, target: 'radxa@192.168.31.37',
-  port: 22, socket: '/run/robotd.sock', token: '', report: null, receivedAt: -Infinity,
+  mode: true, step: 'connect', selected: null,
+  target: liveReadStore(STORAGE_KEYS.target) || 'radxa@192.168.31.37',
+  port: Number(liveReadStore(STORAGE_KEYS.port)) || 22,
+  socket: liveReadStore(STORAGE_KEYS.socket) || '/run/robotd.sock',
+  remember: liveSavedRemember(),
+  token: '', report: null, receivedAt: -Infinity,
   busy: false, relaxing: false, pendingRead: null, pendingKey: null,
   starting: false, sessionFailed: false, drafts: new Map(),
   calibration: null, pendingCalibration: null, calibrationDue: 0,
@@ -16,7 +46,7 @@ async function liveApi(path, body) {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Session-Token': live.token},
     body: JSON.stringify(body),
   };
-  if (path === 'status' || path === 'session') options.signal = AbortSignal.timeout(5000);
+  if (path === 'status' || path === 'session') options.signal = AbortSignal.timeout(8000);
   const response = await fetch(`/api/${path}`, options);
   const data = await response.json();
   if (!response.ok) {
@@ -106,7 +136,15 @@ function liveCheckCaptureWindow(joint, raw, params) {
   const lo = Math.min(e1, e2);
   const hi = Math.max(e1, e2);
   if (lo < 0 || hi > 4095) {
-    return {ok: false, level: 'bad', reason: `按当前零位与限位（${min_deg}°～${max_deg}°）会跨出 0～4095 单圈边界（${Math.round(lo)}～${Math.round(hi)}），请检查机械装配或编码器基准`};
+    const safeMin = Math.ceil((direction > 0 ? -zeroRaw : -(4095 - zeroRaw)) * 360 / 4096);
+    const safeMax = Math.floor((direction > 0 ? 4095 - zeroRaw : zeroRaw) * 360 / 4096);
+    return {
+      ok: false,
+      level: 'bad',
+      safeMin,
+      safeMax,
+      reason: `按当前零位 ${zeroRaw} 与限位（${min_deg}°～${max_deg}°）会跨出 0～4095 单圈边界（${Math.round(lo)}～${Math.round(hi)}）；单圈最多可容纳 ${safeMin}°～${safeMax}°，请检查机械装配或在单颗高级参数中调整限位`,
+    };
   }
   const homeDeg = Number.isFinite(globalThis.HOME?.[joint.key]) ? globalThis.HOME[joint.key] : 0;
   if (homeDeg < min_deg - 1e-6 || homeDeg > max_deg + 1e-6) {
@@ -250,6 +288,10 @@ function liveRefresh() {
   if (live.pendingRead) return live.pendingRead;
   const wasConnected = liveConnected();
   const hadFeedbackError = Boolean(live.feedbackError);
+  const prevMode = live.report?.bus?.mode;
+  const prevPhase = live.report?.bus?.phase;
+  const prevTorqueOff = liveTorqueOff();
+  const prevReady = liveMotorReady();
   const requestedAt = performance.now();
   live.pendingRead = (async () => {
     try {
@@ -265,7 +307,15 @@ function liveRefresh() {
     live.pendingRead = null;
     if (!live.mode) return;
     const feedbackChanged = hadFeedbackError !== Boolean(live.feedbackError);
-    if (wasConnected !== liveConnected() || (feedbackChanged && live.step === 'connect')) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const editingCapture = Boolean(activeEl && activeEl.closest?.('#live-capture'));
+    const modeUiChanged = ['pose', 'imu', 'done'].includes(live.step) && !editingCapture && (
+      prevMode !== live.report?.bus?.mode
+      || prevPhase !== live.report?.bus?.phase
+      || prevTorqueOff !== liveTorqueOff()
+      || prevReady !== liveMotorReady()
+    );
+    if (wasConnected !== liveConnected() || (feedbackChanged && live.step === 'connect') || modeUiChanged) {
       render();
       return;
     }
@@ -298,6 +348,14 @@ async function liveStart() {
     live.token = session.token;
     live.sessionFailed = false;
     await liveRefresh();
+    if (!liveConnected() && live.remember && liveReadStore(STORAGE_KEYS.autologin) === '1') {
+      await liveConnectRequest({
+        target: live.target,
+        port: live.port,
+        password: liveSavedPassword(),
+        socket: live.socket,
+      }, {remember: true});
+    }
     setInterval(() => {
       if (!live.mode || !liveConnected()) return;
       const now = performance.now();
@@ -314,14 +372,9 @@ async function liveStart() {
   }
 }
 
-async function liveConnect(form, fingerprint) {
+async function liveConnectRequest(request, {remember = live.remember, form = null} = {}) {
   if (!live.token || live.busy) return;
-  const values = new FormData(form);
-  const request = {
-    target: String(values.get('target')).trim(), port: Number(values.get('port')),
-    password: values.get('password'), socket: String(values.get('socket')).trim(), fingerprint,
-  };
-  Object.assign(live, {target: request.target, port: request.port, socket: request.socket, busy: true, error: '', notice: '正在连接 SSH 并读取 robotd…'});
+  Object.assign(live, {target: request.target, port: request.port, socket: request.socket, remember, busy: true, error: '', notice: '正在连接 SSH 并读取 robotd…'});
   liveUpdate();
   try {
     await live.pendingRead;
@@ -333,20 +386,42 @@ async function liveConnect(form, fingerprint) {
     live.visited.clear();
     live.step = 'check';
     live.notice = '';
-    form.elements.password.value = '';
+    liveWriteStore(STORAGE_KEYS.remember, remember ? '1' : '0');
+    if (remember) {
+      liveWriteStore(STORAGE_KEYS.target, request.target);
+      liveWriteStore(STORAGE_KEYS.port, request.port);
+      liveWriteStore(STORAGE_KEYS.socket, request.socket);
+      liveWriteStore(STORAGE_KEYS.password, request.password);
+      liveWriteStore(STORAGE_KEYS.autologin, '1');
+    } else {
+      liveWriteStore(STORAGE_KEYS.password, null);
+      liveWriteStore(STORAGE_KEYS.autologin, '0');
+      if (form?.elements?.password) form.elements.password.value = '';
+    }
     render();
     liveFocusHeading();
     liveRefresh();
     liveRefreshCalibration();
   } catch (error) {
     live.pendingKey = error.fingerprint ? {fingerprint: error.fingerprint, target: request.target, port: request.port} : null;
-    if (!live.pendingKey) form.elements.password.value = '';
+    if (!live.pendingKey && form?.elements?.password && !remember) form.elements.password.value = '';
     live.error = error.message;
     live.notice = '';
   } finally {
     live.busy = false;
     liveUpdate();
   }
+}
+
+async function liveConnect(form, fingerprint) {
+  if (!live.token || live.busy) return;
+  const values = new FormData(form);
+  const remember = form?.elements?.remember ? Boolean(form.elements.remember.checked) : live.remember;
+  const request = {
+    target: String(values.get('target')).trim(), port: Number(values.get('port')),
+    password: values.get('password'), socket: String(values.get('socket')).trim(), fingerprint,
+  };
+  await liveConnectRequest(request, {remember, form});
 }
 
 async function liveOperate(payload, success) {
@@ -365,7 +440,7 @@ async function liveOperate(payload, success) {
       if (live.drafts.get(selected) === draft) live.drafts.delete(selected);
     }
     const torqueOff = result?.torque === 'off' || result?.torque_state === 'off'
-      || result?.torque_state_confirmed === false || result?.ok === true;
+      || result?.torque_state_confirmed === false || result?.ok === true || result?.accepted === true;
     if (relax && !torqueOff) throw new Error('robotd 未确认已卸力');
     live.notice = success;
   } catch (error) {
@@ -510,7 +585,8 @@ function liveConnectionPanel() {
   return html`<h1>连接 MicroDuck</h1><p class="say">确认机器人主板已通电并完成启动，电脑和机器人在同一局域网，再填写机器人 SSH 账户。</p>
     <form id="live-connection" class="stack">
       <div class="field"><label for="live-target">SSH 地址</label><input name="target" id="live-target" value="${live.target}" autocomplete="username" autocapitalize="off" spellcheck="false" required></div>
-      <div class="field"><label for="live-password">SSH 密码</label><input name="password" id="live-password" type="password" autocomplete="current-password" placeholder="已配置密钥时可留空"></div>
+      <div class="field"><label for="live-password">SSH 密码</label><input name="password" id="live-password" type="password" value="${liveSavedPassword()}" autocomplete="current-password" placeholder="已配置密钥时可留空"></div>
+      <label class="support-check"><input type="checkbox" name="remember" id="live-remember" ${live.remember ? 'checked' : ''}>保存登录状态（记住连接信息，刷新后自动恢复登录）</label>
       <details><summary>SSH 端口和 robotd socket</summary><div class="stack live-options">
         <div class="field"><label for="live-port">SSH 端口</label><input name="port" id="live-port" type="number" min="1" max="65535" value="${live.port}" required></div>
         <div class="field"><label for="live-socket">robotd socket</label><input name="socket" id="live-socket" value="${live.socket}" required spellcheck="false"></div>
@@ -534,19 +610,21 @@ function liveCheckPanel() {
 
 function liveCapturePanel() {
   const joint = BY[live.selected];
-  const commissioning = live.report?.bus?.mode === 'commissioning';
+  const bus = live.report?.bus;
+  const commissioning = bus?.mode === 'commissioning';
   const torqueOff = liveTorqueOff();
+  const fresh = liveFresh();
   const calibratedCount = J.filter(liveSaved).length;
-  const groups = [['left','左腿',J.filter(j=>j.zone==='left')],['right','右腿',J.filter(j=>j.zone==='right')],['head','头部',J.filter(j=>j.zone==='head')],['all','全身 15 颗',J]];
+  const groups = [['left','左腿 5 个',J.filter(j=>j.zone==='left')],['right','右腿 5 个',J.filter(j=>j.zone==='right')],['head','头部 5 个',J.filter(j=>j.zone==='head')],['all','全身 15 个',J]];
   const modeBlock = !commissioning
     ? html`<div class="note warn"><strong>当前 robotd 处于 motion 运动模式</strong>标定写入需要先切换到 commissioning 标定模式（会先全部卸力并重启 robotd 服务）。请先扶稳机身或背部朝下放平。</div>
       <div class="mode-actions">
         <button class="btn main" type="button" data-a="switchToCommissioning">切换到标定模式（先卸力并切换）</button>
-        <button class="btn" type="button" data-a="liveRelax">仅卸力并刷新状态</button>
       </div>`
+    : !fresh
+    ? html`<div class="note warn"><strong>已进入 commissioning 标定模式，正在等待总线实时反馈…</strong>${bus?.phase ? `当前阶段：${bus.phase}。` : ''}收到新鲜舵机读数并确认卸力后，下方标定按钮将自动解锁。</div>`
     : !torqueOff
-    ? html`<div class="note warn"><strong>已进入 commissioning 标定模式，但尚未确认全部卸力</strong>请确认机器人已被支撑好，再点击卸力。</div>
-      <div class="mode-actions"><button class="btn main" type="button" data-a="liveRelax">确认全部卸力（robot.relax）</button></div>`
+    ? html`<div class="note warn"><strong>已进入 commissioning 标定模式，等待全部卸力确认</strong>如需手动触发卸力，请点击右上角「停止并卸力」。</div>`
     : html`<div class="note good">已进入 commissioning 标定模式 · 已确认卸力 · 已标定 ${calibratedCount} / ${J.length} 颗。请把机器人背部朝下放平并在头部下方垫书本，对齐左侧 3D 零位参考图后标定。</div>`;
   let jointCard = html`<p class="hint">从上方或 3D 模型点选一颗关节。</p>`;
   if (joint) {
@@ -585,10 +663,10 @@ function liveCapturePanel() {
     <p class="hint" id="live-ready"></p><div class="spring"></div>${bottomActions}`;
 }
 
-async function liveCaptureGroup(joints, label = '选中舵机', {skipConfirm = false} = {}) {
+async function liveCaptureGroup(joints, label = '选中舵机', {skipConfirm = false, detail = ''} = {}) {
   if (!liveConnected() || live.busy || live.relaxing) return;
   if (!liveMotorReady()) {
-    live.error = '请先确认 robotd 已进入 commissioning，且右侧状态显示已卸力后再标定。';
+    live.error = '请先确认 robotd 已进入 commissioning，且收到实时反馈并确认已卸力后再标定。';
     liveUpdate();
     return;
   }
@@ -618,13 +696,13 @@ async function liveCaptureGroup(joints, label = '选中舵机', {skipConfirm = f
   const runBatch = async () => {
     live.busy = true;
     live.error = '';
-    live.notice = `正在通过 robotd 写入 ${payloads.length} 颗舵机…`;
+    live.notice = `正在通过 robotd 写入 ${label}…`;
     liveUpdate();
     try {
       const result = await liveApi('command-batch', {action:'capture-batch', supported:true, joints:payloads});
       if (result?.saved !== true || result?.count !== payloads.length)
         throw new Error('robotd 未确认整组标定写入');
-      live.notice = `${payloads.length} 颗舵机标定已完成，正在回读确认。`;
+      live.notice = `${label}（${payloads.length} 颗）标定已完成，正在回读确认。`;
     } catch (error) {
       live.error = error.message;
       live.notice = '';
@@ -635,11 +713,12 @@ async function liveCaptureGroup(joints, label = '选中舵机', {skipConfirm = f
     }
   };
   if (!skipConfirm && typeof dlg !== 'undefined' && dlg && typeof mount === 'function') {
+    const targetDesc = detail || `${label}（${payloads.length} 个舵机）`;
     const warnText = warnings.length ? ` 注意边界余量偏小：${warnings.join('；')}。` : '';
     liveConfirm(
-      `确认批量标定：${label}（${payloads.length} 颗）`,
-      `已确认机身垫稳、舵机已卸力，且该组关节已摆到左侧 3D 零位参考姿态。将保留每颗舵机既有的方向与限位。${warnText}`,
-      '确认写入标定',
+      `确认批量标定：${label}`,
+      `请确认实物「${targetDesc}」与左侧图中的舵机摆放角度完全一致（机身已背部朝下放平、头部下方垫稳）。确认后将实施批量标定，逐个写入并回读（保留每颗舵机既有方向与限位）。${warnText}`,
+      '确认并实施标定',
       runBatch,
     );
     return;
@@ -823,6 +902,7 @@ async function liveDisconnect() {
   liveUpdate();
   try {
     await Promise.all([live.pendingRead, live.pendingCalibration]);
+    liveWriteStore(STORAGE_KEYS.autologin, '0');
     liveAccept(await liveApi('disconnect', {}));
     live.notice = 'SSH 已断开。';
     live.error = '';
@@ -882,13 +962,13 @@ function liveHandleClick(button) {
       break;
     case 'liveCaptureGroup': {
       const groups = {
-        left: ['左腿', J.filter(j => j.zone === 'left')],
-        right: ['右腿', J.filter(j => j.zone === 'right')],
-        head: ['头部', J.filter(j => j.zone === 'head')],
-        all: ['全身 15 颗', J],
+        left: ['左腿 5 个舵机', J.filter(j => j.zone === 'left'), '左腿 5 个舵机（20 转向、21 侧摆、22 前后、23 膝、24 踝）'],
+        right: ['右腿 5 个舵机', J.filter(j => j.zone === 'right'), '右腿 5 个舵机（10 转向、11 侧摆、12 前后、13 膝、14 踝）'],
+        head: ['头部 5 个舵机', J.filter(j => j.zone === 'head'), '头部 5 个舵机（30 脖子、31 点头、32 转头、33 歪头、34 嘴）'],
+        all: ['全身 15 个舵机', J, '全身 15 个舵机（左腿 5 个、右腿 5 个、头部 5 个）'],
       };
       const entry = groups[button.dataset.group];
-      if (entry && entry[1].length) liveCaptureGroup(entry[1], entry[0]);
+      if (entry && entry[1].length) liveCaptureGroup(entry[1], entry[0], {detail: entry[2]});
       break;
     }
     case 'liveRelax':
@@ -959,7 +1039,18 @@ function liveHandleSubmit(event) {
       liveUpdate();
       return;
     }
-    liveOperate(payload, `${joint.id} 号关节标定已写入（零位 ${check.zeroRaw}），正在回读确认。`);
+    const executeCapture = () => liveOperate(payload, `${joint.id} 号（${joint.label}）标定已写入（零位 ${check.zeroRaw}），正在回读确认。`);
+    if (typeof dlg !== 'undefined' && dlg && typeof mount === 'function') {
+      const warnText = check.level === 'warn' ? ` ${check.reason}。` : '';
+      liveConfirm(
+        `确认标定单颗舵机：${joint.id} 号（${joint.label}）`,
+        `请确认实物「${joint.id} 号 · ${joint.label}」与左侧图中的舵机摆放角度完全一致（机身已背部朝下放平、头部下方垫稳）。点击确认后将实施标定（将保存零位 ${check.zeroRaw} · 方向 ${payload.direction > 0 ? '+1' : '−1'} · 限位 ${payload.min_deg}°～${payload.max_deg}°）。${warnText}`,
+        `确认并标定 ${joint.id} 号`,
+        executeCapture,
+      );
+      return;
+    }
+    executeCapture();
   } else if (form.id === 'live-imu-form' && liveMotorReady()) {
     liveOperate({action:'verify-imu', supported:true, confirmed:form.elements.confirmed.checked}, 'IMU 安装确认已保存。');
   }
@@ -978,7 +1069,7 @@ function liveToggle() {
     S.pad.sub = 'ready';
   }
   const password = $('live-password');
-  if (password) password.value = '';
+  if (password) password.value = live.remember ? liveSavedPassword() : '';
   live.pendingKey = null;
   render();
   if (live.mode && liveConnected()) {

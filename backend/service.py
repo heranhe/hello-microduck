@@ -36,15 +36,107 @@ with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
  if len(line)>1048576 or not line.endswith(b'\\n'): raise RuntimeError('invalid robotd response')
  print(line.decode(),end='')
 '''
-BUS_MONITOR = '''import socket,sys
+BUS_MONITOR = '''import json,socket,struct,sys,threading,time
+path=sys.argv[1]
+raw_lock=threading.Lock()
+raw_state={'ts':0.0,'bus':None}
+def _merge(base,cur):
+ out=dict(base)
+ for k,v in cur.items():
+  out[k]=_merge(base.get(k,{}),v) if isinstance(v,dict) and isinstance(base.get(k),dict) else v
+ return out
+def _decode(buf):
+ mv,off=memoryview(buf),0
+ def take(n):
+  nonlocal off
+  if n<0 or off+n>len(mv): raise ValueError('trunc')
+  v=mv[off:off+n]; off+=n; return v
+ def u32(): return struct.unpack('<I',take(4))[0]
+ def s(): return bytes(take(u32())).decode('utf-8')
+ def val(d=0):
+  if d>64: raise ValueError('deep')
+  t=take(1)[0]
+  if t<3: return (None,False,True)[t]
+  if t in (3,4,5):
+   n=struct.unpack({3:'<q',4:'<Q',5:'<d'}[t],take(8))[0]
+   return None if t==5 and n!=n else n
+  if t==6: return s()
+  if t==7: return [val(d+1) for _ in range(u32())]
+  if t==8:
+   r={}
+   for _ in range(u32()):
+    k=s(); r[k]=val(d+1)
+   return r
+  raise ValueError('tag')
+ return val()
+def _exact(sock,n):
+ buf=bytearray()
+ while len(buf)<n:
+  chunk=sock.recv(n-len(buf))
+  if not chunk: raise EOFError()
+  buf.extend(chunk)
+ return bytes(buf)
+def _raw_loop():
+ while True:
+  try:
+   with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as rs:
+    rs.settimeout(3)
+    rs.connect(path)
+    rs.sendall(b'{"jsonrpc":"2.0","id":1,"method":"robot.rawSubscribe","params":{}}\\n')
+    line=bytearray()
+    while not line.endswith(b'\\n') and len(line)<65536:
+     ch=rs.recv(1)
+     if not ch: break
+     line.extend(ch)
+    if not line.endswith(b'\\n'):
+     time.sleep(0.2); continue
+    ack=json.loads(line.decode('utf-8','replace'))
+    res=ack.get('result') if isinstance(ack,dict) else None
+    if not isinstance(res,dict) or res.get('accepted') is not True or res.get('schema')!='r17.raw.v1': return
+    rs.settimeout(5)
+    base={}
+    while True:
+     sz=struct.unpack('<I',_exact(rs,4))[0]
+     if sz<2 or sz>8388608: break
+     frame=_exact(rs,sz)
+     kind,payload=frame[0],frame[1:]
+     if kind==1:
+      meta=json.loads(payload.decode('utf-8','replace'))
+      ch=meta.get('channels') if isinstance(meta,dict) else None
+      if isinstance(ch,dict) and isinstance(ch.get('bus'),dict): base=ch['bus']
+     elif kind in (2,4):
+      data=_decode(payload)
+      if isinstance(data,dict) and isinstance(data.get('bus'),dict):
+       merged=_merge(base,data['bus'])
+       with raw_lock: raw_state['ts']=time.monotonic(); raw_state['bus']=merged
+  except Exception:
+   time.sleep(0.2)
+raw_thread=threading.Thread(target=_raw_loop,daemon=True)
+raw_thread.start()
 with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
- s.settimeout(1)
- s.connect(sys.argv[1])
+ s.settimeout(3)
+ s.connect(path)
  with s.makefile('rb') as f:
   for _ in sys.stdin.buffer:
    s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"robot.busStatus","params":{}}\\n')
    line=f.readline(1048577)
    if len(line)>1048576 or not line.endswith(b'\\n'): raise RuntimeError('invalid robotd response')
+   try:
+    reply=json.loads(line)
+    res=reply.get('result') if isinstance(reply,dict) else None
+    if isinstance(res,dict) and res.get('mode')=='commissioning' and res.get('last_sample') is None:
+     deadline=time.monotonic()+0.5
+     while True:
+      with raw_lock: rts,rbus=raw_state['ts'],raw_state['bus']
+      if isinstance(rbus,dict) and time.monotonic()-rts<2.0 and rbus.get('mode')=='commissioning' and rbus.get('last_sample') is not None:
+       reply['result']=rbus
+       line=(json.dumps(reply)+'\\n').encode()
+       break
+      if not raw_thread.is_alive() or time.monotonic()>=deadline:
+       break
+      time.sleep(0.02)
+   except Exception:
+    pass
    sys.stdout.buffer.write(line)
    sys.stdout.buffer.flush()
 '''
@@ -69,13 +161,15 @@ class BusTelemetry:
         self.path = path
         self.lock = threading.Lock()
         self.stdin = self.stdout = None
+        self.last_bus = None
+        self.last_bus_at = 0.0
 
     def read(self):
         with self.lock:
             try:
                 if self.stdin is None:
                     command = 'python3 -u -c ' + shlex.quote(BUS_MONITOR) + ' ' + shlex.quote(self.path)
-                    self.stdin, self.stdout, _ = self.client.exec_command(command, timeout=2)
+                    self.stdin, self.stdout, _ = self.client.exec_command(command, timeout=6)
                 self.stdin.write(b'\n')
                 self.stdin.flush()
                 raw = self.stdout.readline(1048577)
@@ -84,6 +178,8 @@ class BusTelemetry:
                 bus = rpc_result(raw)
                 if not isinstance(bus, dict):
                     raise RuntimeError('robotd 返回了无效总线状态')
+                self.last_bus = bus
+                self.last_bus_at = time.monotonic()
                 return bus
             except Exception:
                 if self.stdin is not None:
@@ -91,6 +187,11 @@ class BusTelemetry:
                     self.stdin = self.stdout = None
                 raise
 
+    def recent_bus(self, max_age=0.5):
+        with self.lock:
+            if isinstance(self.last_bus, dict) and time.monotonic() - self.last_bus_at <= max_age:
+                return self.last_bus
+            return None
 
     def close(self):
         with self.lock:
@@ -100,6 +201,8 @@ class BusTelemetry:
                 except Exception:
                     pass
                 self.stdin = self.stdout = None
+            self.last_bus = None
+            self.last_bus_at = 0.0
 
 
 class HostKeyRequired(Exception):
@@ -443,10 +546,17 @@ class RobotService:
     def command(self, data):
         action = data.get('action')
         if action == 'relax':
-            # Newer robotd exposes torque-off as robot.relax.  Older Feetech
-            # builds used the commissioning bus command.  Prefer the direct
-            # RPC because it is specifically allowed while motion is running,
-            # and only fall back when that method is absent.
+            # In commissioning mode, robot.busCommand {action: relax} interrupts
+            # bus motion and confirms torque-off; in motion mode, robot.relax is
+            # the direct RPC allowed while control is running.
+            with self.lock:
+                telemetry = self.telemetry
+            recent = telemetry.recent_bus(max_age=2.0) if telemetry and hasattr(telemetry, 'recent_bus') else None
+            if isinstance(recent, dict) and recent.get('mode') == 'commissioning':
+                try:
+                    return self.rpc('robot.busCommand', {'action': 'relax'})
+                except RuntimeError:
+                    return self.rpc('robot.relax', {})
             try:
                 return self.rpc('robot.relax', {})
             except RuntimeError as error:
@@ -462,6 +572,22 @@ class RobotService:
             bus = self.rpc('robot.busStatus', {})
             if bus.get('mode') != 'commissioning':
                 raise ValueError('robotd 必须已处于 commissioning 标定模式；本工具不会自动切换服务')
+            if not bus.get('last_sample'):
+                with self.lock:
+                    telemetry = self.telemetry
+                fresh_bus = None
+                if telemetry is not None:
+                    if hasattr(telemetry, 'read'):
+                        try:
+                            fresh_bus = telemetry.read()
+                        except Exception:
+                            fresh_bus = None
+                    if (not (isinstance(fresh_bus, dict) and fresh_bus.get('last_sample'))
+                            and hasattr(telemetry, 'recent_bus')):
+                        fresh_bus = telemetry.recent_bus(max_age=0.6)
+                if (isinstance(fresh_bus, dict) and fresh_bus.get('mode') == 'commissioning'
+                        and fresh_bus.get('last_sample')):
+                    bus = fresh_bus
             if action == 'verify-imu':
                 if data.get('confirmed') is not True:
                     raise ValueError('需确认 IMU 安装方向已按固件说明核验')

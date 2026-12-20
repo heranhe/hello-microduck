@@ -437,5 +437,44 @@ class SwitchModeAndBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'第 3/3 颗（ID 22）标定失败：超出边界；此前已写入 2 颗（ID 20,21）'):
             service.command_batch({'action': 'capture-batch', 'joints': items})
 
+    def test_capture_falls_back_to_recent_telemetry_when_bus_status_is_configuring_bus(self):
+        service = RobotService()
+        telemetry = Mock()
+        telemetry.read.return_value = {
+            'mode': 'commissioning', 'updated_at_us': 1000000,
+            'last_sample': {'at_us': 950000, 'servos': [
+                {'id': 10, 'joint': JOINTS[10], 'position_raw': 2270},
+                {'id': 11, 'joint': JOINTS[11], 'position_raw': 2330},
+            ]},
+        }
+        telemetry.recent_bus.return_value = None
+        service.telemetry = telemetry
+        calls = []
+        def rpc(method, params):
+            calls.append((method, params))
+            if method == 'robot.busStatus':
+                return {'build': '1fa843-feetech-ft6-control.102', 'mode': 'commissioning', 'phase': 'configuring_bus', 'port': '/dev/ttyS2'}
+            return {'saved': True}
+        service.rpc = rpc
+        items = [
+            {'id': 10, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -30, 'max_deg': 25},
+            {'id': 11, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -22, 'max_deg': 22},
+        ]
+        result = service.command_batch({'action': 'capture-batch', 'joints': items})
+        self.assertTrue(result['saved'])
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(telemetry.read.call_count, 2)
+        capture_ids = [p['id'] for m, p in calls if m == 'robot.busCommand' and p.get('action') == 'capture']
+        self.assertEqual(capture_ids, [10, 11])
+
+    def test_relax_uses_bus_command_in_commissioning_mode(self):
+        service = RobotService()
+        telemetry = Mock()
+        telemetry.recent_bus.return_value = {'mode': 'commissioning', 'torque_state': 'on'}
+        service.telemetry = telemetry
+        service.rpc = Mock(return_value={'torque': 'off'})
+        self.assertEqual(service.command({'action': 'relax'}), {'torque': 'off'})
+        service.rpc.assert_called_once_with('robot.busCommand', {'action': 'relax'})
+
 
 if __name__=='__main__':unittest.main()

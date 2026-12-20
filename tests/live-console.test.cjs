@@ -185,9 +185,9 @@ test('the model settles within 65 ms and holds the last pose when feedback expir
   assert.equal(run('liveModelPose(performance.now())[J[0].key]'), 0);
 });
 
-test('demo switch stays in the same UI, clears the unsubmitted password and performs no SSH calls', () => {
+test('demo switch stays in the same UI, resets unsubmitted password and performs no SSH calls', () => {
   const {run, requests} = fixture();
-  run(`globalThis.input = {value:'unsubmitted-test-value'}; $ = id => id === 'live-password' ? input : null; liveToggle()`);
+  run(`globalThis.input = {value:'unsubmitted-test-value'}; $ = id => id === 'live-password' ? input : null; live.remember = false; liveToggle()`);
   assert.equal(run('live.mode'), false);
   assert.equal(run('input.value'), '');
   run('liveToggle()');
@@ -310,4 +310,57 @@ test('liveCapturePayload preserves saved direction and limits and liveCheckCaptu
   assert.equal(run('liveCheckCaptureWindow(ankle, 2048, {angle_deg:0, direction:-1, min_deg:-20, max_deg:20}).ok'), false);
   assert.equal(run('liveCheckCaptureWindow(headYaw, 1950, {angle_deg:0, direction:-1, min_deg:-170, max_deg:170}).level'), 'warn');
   assert.equal(run('liveCheckCaptureWindow(ankle, 2163, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).level'), 'ok');
+});
+
+test('single-joint and batch calibration require explicit pose confirmation naming the exact servo or 5-servo group', async () => {
+  const confirms = [];
+  let now = 1000;
+  const joints = [
+    {id: 20, key: 'left_hip_yaw', label: '左髋转向', zone: 'left', dir: -1, lo: -25, hi: 30},
+    {id: 21, key: 'left_hip_roll', label: '左髋侧摆', zone: 'left', dir: -1, lo: -22, hi: 22},
+    {id: 22, key: 'left_hip_pitch', label: '左髋前后', zone: 'left', dir: -1, lo: -90, hi: 90},
+    {id: 23, key: 'left_knee', label: '左膝', zone: 'left', dir: -1, lo: -90, hi: 90},
+    {id: 24, key: 'left_ankle', label: '左踝', zone: 'left', dir: -1, lo: -70, hi: 70},
+  ];
+  const BY = Object.fromEntries(joints.map(j => [j.key, j]));
+  const context = vm.createContext({
+    K: Math.PI * 2 / 4096, J: joints, BY, ZONES: [{k:'left', label:'左腿'}],
+    SHORT: {left_hip_yaw:'转向', left_hip_roll:'侧摆', left_hip_pitch:'前后', left_knee:'膝', left_ankle:'踝'},
+    inZone: z => joints.filter(j => j.zone === z),
+    HOME: {left_ankle: 25.95},
+    html: String.raw,
+    dlg: {showModal(){}, close(){}},
+    mount(){},
+    reduced: false, render(){}, $(){return null}, AbortSignal,
+    performance: {now: () => now}, setInterval(){},
+    isBusy(){return false}, tuneDirty(){return false}, S: {pad: {sub: 'ready'}},
+    fetch: async (route) => {
+      if (route === '/api/session') return {ok:true, json:async () => ({mode:'real', token:'t'})};
+      if (route === '/api/calibration') return {ok:true, json:async () => ({result:{calibration:{joints:joints.map(j => ({id:j.id, calibrated:true, zero_raw:2048, direction:-1, min_rad:j.lo*Math.PI/180, max_rad:j.hi*Math.PI/180}))}}})};
+      return {ok:true, json:async () => ({result:{
+        connected: true, target: 'radxa@fixture.local',
+        bus: {mode:'commissioning', phase:'ready', torque_state:'off', updated_at_us:1000,
+          last_sample:{at_us:980, servos:joints.map(j => ({id:j.id, joint:j.key, position_raw:2048}))}},
+      }})};
+    },
+  });
+  vm.runInContext(source, context);
+  const run = input => vm.runInContext(input, context);
+  run('liveUpdate = () => {}');
+  run('liveConfirm = (title, details, label) => { globalThis._confirms.push({title, details, label}); }');
+  context._confirms = confirms;
+  await run('liveStart()');
+  await run('liveRefreshCalibration()');
+  run('live.step = "pose"; live.selected = "left_ankle";');
+  const panelHtml = run('liveCapturePanel()');
+  assert.doesNotMatch(panelHtml, /确认全部卸力/);
+  run(`liveHandleSubmit({preventDefault(){}, target:{id:'live-capture', elements:{direction:{value:'-1'}, angle:{value:'0'}, min:{value:'-70'}, max:{value:'70'}}}})`);
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0].title, /24 号（左踝）/);
+  assert.match(confirms[0].details, /与左侧图中的舵机摆放角度完全一致/);
+  run(`liveHandleClick({dataset:{a:'liveCaptureGroup', group:'left'}})`);
+  assert.equal(confirms.length, 2);
+  assert.match(confirms[1].title, /左腿 5 个舵机/);
+  assert.match(confirms[1].details, /左腿 5 个舵机（20 转向、21 侧摆、22 前后、23 膝、24 踝）/);
+  assert.match(confirms[1].details, /与左侧图中的舵机摆放角度完全一致/);
 });
