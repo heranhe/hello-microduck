@@ -1668,32 +1668,42 @@ function poseFor(t,now){
   }
   return q;
 }
-let sceneNeedsDraw=true,lastScenePose=null,lastViewAz=null,lastViewEl=null,lastLiveStep=null;
+let sceneNeedsDraw=true,lastScenePose=null,lastImuQuat=null,lastViewAz=null,lastViewEl=null,lastLiveStep=null;
 function drawScene(t,now){
   if(!R||!NODES.mouth)return;
   const real=inLiveMode(),lyingCalibrationPose=real&&live.step==='pose';
   const q=lyingCalibrationPose?CALIBRATION_ZERO_POSE:(real?liveModelPose(now):poseFor(t,now));
+  const imuQuat=real&&!lyingCalibrationPose&&typeof liveModelImuQuat==='function'?liveModelImuQuat(now):null;
   const c=view.cur,g=view.tgt;
   const poseChanged=q!==lastScenePose;
+  const imuChanged=imuQuat!==lastImuQuat;
   const liveStepChanged=real&&live.step!==lastLiveStep;
   const movingCamera=Math.abs(c.az-g.az)+Math.abs(c.el-g.el)+Math.abs(c.ty-g.ty)+Math.abs(c.zoom-g.zoom)>.001;
-  if(real&&!poseChanged&&!liveStepChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
+  if(real&&!poseChanged&&!imuChanged&&!liveStepChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
   if(real)arrowKey=null;
   if(poseChanged)J.forEach(j=>{const n=nodeOf(j.key);if(n)n.pivot.quaternion.setFromAxisAngle(n.axis,q[j.key])});
   setArrow(arrowKey,arrowPos);
   tickFade();
-  if(poseChanged||liveStepChanged){
-    // 标零位时沿机身横轴向后放平，便于按 iOS 项目中的躺姿检查各关节。
-    // 这里只改变浏览器里的参考模型，不会向机器人发送运动指令。
-    // 底层模型已有坐标校正，负向翻转后背部朝下，避免脸部着地。
-    tiltG.rotation.set(real?0:-sim.tilt.r*D2R,lyingCalibrationPose?-90*D2R:real?0:sim.tilt.p*D2R,0);
+  if(poseChanged||imuChanged||liveStepChanged){
+    // 标零位时沿机身横轴向后放平，便于按参考躺姿检查各关节；
+    // 其余实机视图在收到有效 IMU 重力向量时实时跟随真实机身倾角与躺姿。
+    if(lyingCalibrationPose){
+      tiltG.rotation.set(0,-90*D2R,0);
+    }else if(real&&imuQuat){
+      tiltG.quaternion.set(imuQuat[1],imuQuat[2],imuQuat[3],imuQuat[0]);
+    }else{
+      tiltG.rotation.set(real?0:-sim.tilt.r*D2R,real?0:sim.tilt.p*D2R,0);
+    }
     place.rotation.y=real?0:padYaw;
-    // 关节姿态改变时，重新把鞋底对齐地面。
+    // 关节或机身姿态改变时，将模型最低点对齐地面；实时 IMU 倾斜/躺姿时按整机包围盒贴地。
     place.position.y=0;place.updateWorldMatrix(true,true);
-    floorBox.makeEmpty();SOLES.forEach(m=>floorBox.expandByObject(m));
+    floorBox.makeEmpty();
+    if(real&&imuQuat)floorBox.setFromObject(tiltG);
+    else SOLES.forEach(m=>floorBox.expandByObject(m));
     if(isFinite(floorBox.min.y))place.position.y=-floorBox.min.y;
     if(headPad)headPad.visible=false;
     lastLiveStep=real?live.step:null;
+    lastImuQuat=imuQuat;
   }
   const e=.06;c.az+=(g.az-c.az)*e;c.el+=(g.el-c.el)*e;c.ty+=(g.ty-c.ty)*e;c.zoom+=(g.zoom-c.zoom)*e;
   const frameBox=new T.Box3().setFromObject(place),frameCenter=frameBox.getCenter(new T.Vector3()),frameSize=frameBox.getSize(new T.Vector3());

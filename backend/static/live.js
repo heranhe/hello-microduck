@@ -225,12 +225,74 @@ function liveMotorReady() {
 function livePose(now = performance.now()) {
   return Object.fromEntries(J.map(joint => {
     const row = liveServo(joint, now);
-    if (Number.isFinite(row?.position_rad)) return [joint.key, row.position_rad];
+    if (Number.isFinite(row?.position_rad)) return [joint.key, row.position_rad || 0];
     const saved = liveSaved(joint);
-    const standingOffset = Number.isFinite(globalThis.HOME?.[joint.key]) ? globalThis.HOME[joint.key] * D2R : 0;
-    const angle = saved && row ? standingOffset + saved.direction * (row.position_raw - saved.zero_raw) * K : standingOffset;
-    return [joint.key, Number.isFinite(angle) ? angle : 0];
+    const angle = saved && row ? saved.direction * (row.position_raw - saved.zero_raw) * K : 0;
+    return [joint.key, Number.isFinite(angle) ? (angle || 0) : 0];
   }));
+}
+
+function liveImuGravity(now = performance.now()) {
+  if (!liveFresh(now)) return null;
+  const imu = liveSample()?.imu || liveNative()?.imu || live.report?.bus?.imu;
+  const g = (imu && imu.valid !== false && imu.ready !== false && Array.isArray(imu.gravity))
+    ? imu.gravity
+    : (Array.isArray(liveNative()?.projected_gravity) ? liveNative().projected_gravity : null);
+  if (!Array.isArray(g) || g.length !== 3 || !g.every(Number.isFinite)) return null;
+  const n = Math.hypot(g[0], g[1], g[2]);
+  return n >= 0.1 ? [g[0] / n, g[1] / n, g[2] / n] : null;
+}
+
+function liveGravityQuaternion(g) {
+  if (!Array.isArray(g) || g.length !== 3 || !g.every(Number.isFinite)) return null;
+  const n = Math.hypot(g[0], g[1], g[2]);
+  if (n < 0.1) return null;
+  const x = g[0] / n, y = g[1] / n, z = g[2] / n, dot = -z;
+  if (dot < -0.999999) return [0, 1, 0, 0];
+  const raw = [1 + dot, -y, x, 0];
+  const qn = Math.hypot(raw[0], raw[1], raw[2], raw[3]);
+  return [raw[0] / qn, raw[1] / qn, raw[2] / qn, raw[3] / qn];
+}
+
+const liveImuState = {report: null, from: null, target: null, quat: null, startedAt: 0};
+function liveModelImuQuat(now = performance.now()) {
+  const connected = liveConnected();
+  if (!connected) {
+    liveImuState.report = null;
+    liveImuState.from = liveImuState.target = liveImuState.quat = null;
+    return null;
+  }
+  if (liveImuState.report !== live.report) {
+    const g = liveImuGravity(now);
+    const next = liveGravityQuaternion(g);
+    liveImuState.report = live.report;
+    if (next) {
+      if (!liveImuState.quat || reduced) {
+        liveImuState.from = liveImuState.target = liveImuState.quat = next;
+      } else {
+        liveImuState.from = liveImuState.quat;
+        liveImuState.target = next;
+        liveImuState.startedAt = now;
+      }
+    }
+  }
+  if (!liveImuState.quat) return null;
+  if (liveImuState.quat === liveImuState.target) return liveImuState.quat;
+  const progress = Math.min(1, (now - liveImuState.startedAt) / 65);
+  if (progress >= 1) return liveImuState.quat = liveImuState.target;
+  if (progress <= 0) return liveImuState.quat;
+  const a = liveImuState.from;
+  let b = liveImuState.target;
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  if (dot < 0) { b = [-b[0], -b[1], -b[2], -b[3]]; dot = -dot; }
+  const out = [
+    a[0] + (b[0] - a[0]) * progress,
+    a[1] + (b[1] - a[1]) * progress,
+    a[2] + (b[2] - a[2]) * progress,
+    a[3] + (b[3] - a[3]) * progress,
+  ];
+  const n = Math.hypot(out[0], out[1], out[2], out[3]) || 1;
+  return liveImuState.quat = [out[0] / n, out[1] / n, out[2] / n, out[3] / n];
 }
 
 const liveModel = {report: null, calibration: null, from: null, target: null, pose: null, startedAt: 0};
@@ -779,7 +841,11 @@ function liveUpdateRail(online) {
 function liveUpdateStage(fresh = liveFresh()) {
   if (!R) return;
   const stageTag = $('stageTag');
-  const label = fresh ? '3D 实时关节反馈' : liveConnected() ? '3D 等待新鲜反馈' : '3D 关节参考';
+  const hasImu = fresh && Boolean(liveImuGravity());
+  const label = live.step === 'pose'
+    ? '3D 固定零位参考（不跟随实时反馈）'
+    : fresh ? (hasImu ? '3D 实时关节 + IMU 姿态反馈' : '3D 实时关节反馈')
+    : liveConnected() ? '3D 等待新鲜反馈' : '3D 关节参考';
   if (stageTag.textContent !== label) stageTag.textContent = label;
 }
 

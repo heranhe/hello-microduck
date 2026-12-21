@@ -364,3 +364,35 @@ test('single-joint and batch calibration require explicit pose confirmation nami
   assert.match(confirms[1].details, /左腿 5 个舵机（20 转向、21 侧摆、22 前后、23 膝、24 踝）/);
   assert.match(confirms[1].details, /与左侧图中的舵机摆放角度完全一致/);
 });
+
+test('commissioning livePose reports true zero without HOME offset and liveModelImuQuat tracks gravity tilt', () => {
+  const {run, advance} = fixture();
+  run(`
+    globalThis.HOME = {left_hip_yaw: 25.95};
+    live.calibration = {calibration: {joints: [{id: 20, calibrated: true, zero_raw: 2050, direction: -1}]}};
+    liveAccept({
+      connected: true,
+      bus: {
+        mode: 'commissioning', phase: 'ready', torque_state: 'off', updated_at_us: 1000,
+        last_sample: {
+          at_us: 960,
+          servos: [{id: 20, joint: J[0].key, position_raw: 2050}],
+          imu: {ready: true, valid: true, gravity: [-1, 0, 0]},
+        },
+      },
+    });
+  `);
+  assert.equal(run('livePose()[J[0].key]'), 0);
+  const qBack = JSON.parse(JSON.stringify(run('liveModelImuQuat(performance.now())')));
+  assert.ok(Math.abs(qBack[0] - Math.SQRT1_2) < 1e-6);
+  assert.ok(Math.abs(qBack[1]) < 1e-6);
+  assert.ok(Math.abs(qBack[2] + Math.SQRT1_2) < 1e-6);
+  assert.ok(Math.abs(qBack[3]) < 1e-6);
+  const qUp = JSON.parse(JSON.stringify(run('liveGravityQuaternion([0, 0, -1])')));
+  assert.deepEqual(qUp, [1, 0, 0, 0]);
+  advance(600);
+  assert.equal(run('liveFresh()'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(run('liveModelImuQuat(performance.now())'))), qBack);
+  run('liveAccept({connected: false})');
+  assert.equal(run('liveModelImuQuat(performance.now())'), null);
+});
