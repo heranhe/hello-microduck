@@ -469,6 +469,8 @@ class RobotService:
             supplied = sudo_password is not None
             effective_pw = sudo_password if supplied else cached_pw
             subcommand = 'disable' if target == 'commissioning' else 'enable'
+            if telemetry is not None:
+                telemetry.close()
             try:
                 self._run_service_script(client, subcommand, effective_pw)
             except SudoPasswordRequired:
@@ -480,8 +482,6 @@ class RobotService:
             if supplied:
                 with self.lock:
                     self._sudo_password = sudo_password
-            if telemetry is not None:
-                telemetry.close()
             last_error = None
             bus = None
             for attempt in range(10):
@@ -493,11 +493,21 @@ class RobotService:
                 except (OSError, RuntimeError, ValueError) as error:
                     last_error = error
                 if attempt < 9:
-                    time.sleep(0.4)
+                    time.sleep(0.25)
             if not isinstance(bus, dict):
                 raise RuntimeError(f'模式切换脚本已执行，但重新读取 robotd 状态失败：{last_error}')
             if bus.get('mode') != target:
                 raise RuntimeError(f'模式切换脚本已执行，但 robotd 当前仍为 {bus.get("mode") or "未知"} 模式')
+            if isinstance(telemetry, BusTelemetry) and (
+                (target == 'commissioning' and bus.get('last_sample') is None)
+                or (target == 'motion' and bus.get('imu') is None)
+            ):
+                try:
+                    warm = telemetry.read()
+                    if isinstance(warm, dict) and warm.get('mode') == target:
+                        bus = warm
+                except Exception:
+                    pass
             return {'switched': True, 'already': False, 'mode': target, 'bus': bus}
         finally:
             self.command_lock.release()

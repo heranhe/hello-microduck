@@ -34,7 +34,7 @@ const live = {
   socket: liveReadStore(STORAGE_KEYS.socket) || '/run/robotd.sock',
   remember: liveSavedRemember(),
   token: '', report: null, receivedAt: -Infinity,
-  busy: false, relaxing: false, pendingRead: null, pendingKey: null,
+  busy: false, relaxing: false, switchingTo: null, pendingRead: null, pendingKey: null,
   starting: false, sessionFailed: false, drafts: new Map(),
   calibration: null, pendingCalibration: null, calibrationDue: 0,
   readDue: 0, panelDue: 0, feedbackVisible: false, feedbackError: '',
@@ -537,19 +537,24 @@ async function liveSwitchMode(target, sudoPassword = null) {
   if (!liveConnected() || live.busy || live.relaxing) return;
   if (target !== 'commissioning' && target !== 'motion') return;
   live.busy = true;
+  live.switchingTo = target;
   live.error = '';
   live.notice = target === 'commissioning'
-    ? '正在先卸力并切换 robotd 到 commissioning 标定模式（约 5–15 秒，请勿断电）…'
-    : '正在校验标定并切换 robotd 到 motion 运动模式（约 5–15 秒，请勿断电）…';
+    ? '机器人已请求卸力，正在重启 robotd 进入 commissioning 标定模式（约 5–12 秒，请勿断电）…'
+    : '正在校验标定并重启 robotd 进入 motion 运动模式（约 5–12 秒，请勿断电）…';
   liveUpdate();
+  if (typeof toast === 'function') {
+    toast(target === 'commissioning' ? '机器人已先卸力，正在切入标定模式…' : '正在切入运动模式…');
+  }
   let promptReason = null;
   let switchedOk = false;
   try {
     const body = {target, supported: true};
     if (sudoPassword) body.sudo_password = sudoPassword;
+    const requestedAt = performance.now();
     const result = await liveApi('switch-mode', body);
     if (result?.bus) {
-      liveAccept({connected: true, target: live.target, bus: result.bus});
+      liveAccept({connected: true, target: live.target, bus: result.bus}, requestedAt);
     }
     switchedOk = true;
     live.notice = result?.already
@@ -569,10 +574,7 @@ async function liveSwitchMode(target, sudoPassword = null) {
       live.notice = '';
     }
   } finally {
-    await Promise.all([
-      (async () => { await live.pendingRead; await liveRefresh(); })(),
-      (async () => { await live.pendingCalibration; await liveRefreshCalibration(); })(),
-    ]);
+    live.switchingTo = null;
     live.busy = false;
     if (promptReason) {
       liveUpdate();
@@ -581,9 +583,14 @@ async function liveSwitchMode(target, sudoPassword = null) {
     }
     if (switchedOk && live.mode && typeof render === 'function') {
       render();
-      return;
+    } else {
+      liveUpdate();
     }
-    liveUpdate();
+    // Refresh telemetry & calibration right away in background without blocking the mode flip UI.
+    Promise.all([
+      (async () => { await live.pendingRead; await liveRefresh(); })(),
+      (async () => { await live.pendingCalibration; await liveRefreshCalibration(); })(),
+    ]).catch(() => {});
   }
 }
 
@@ -873,7 +880,9 @@ function liveUpdate() {
   const label = verified ? '已连接'
     : connected ? '等待机器人响应' : live.hasConnected ? 'SSH 已断开' : '尚未连接机器人';
   const linkState = $('link-state'), linkDetail = $('link-detail');
-  const mode = bus?.mode || '模式未知';
+  const mode = live.switchingTo === 'commissioning' ? '切换标定中…'
+    : live.switchingTo === 'motion' ? '切换运动中…'
+    : bus?.mode || '模式未知';
   const description = verified ? ` · ${live.target} · ${mode}` : '';
   if (linkState.textContent !== label) linkState.textContent = label;
   if (linkDetail.textContent !== description) linkDetail.textContent = description;
@@ -882,15 +891,18 @@ function liveUpdate() {
     stageModeSwitch.hidden = !connected;
     const commBtn = $('stage-mode-commissioning');
     const motionBtn = $('stage-mode-motion');
-    const isComm = bus?.mode === 'commissioning';
-    const isMotion = bus?.mode === 'motion';
+    const switching = Boolean(live.switchingTo);
+    const isComm = !switching && bus?.mode === 'commissioning';
+    const isMotion = !switching && bus?.mode === 'motion';
     if (commBtn) {
-      commBtn.classList.toggle('active', isComm);
+      commBtn.textContent = live.switchingTo === 'commissioning' ? '切换标定中…' : '标定模式';
+      commBtn.classList.toggle('active', isComm || live.switchingTo === 'commissioning');
       commBtn.setAttribute('aria-pressed', isComm ? 'true' : 'false');
       commBtn.disabled = !connected || isComm || live.busy || live.relaxing;
     }
     if (motionBtn) {
-      motionBtn.classList.toggle('active-motion', isMotion);
+      motionBtn.textContent = live.switchingTo === 'motion' ? '切换运动中…' : '运动模式';
+      motionBtn.classList.toggle('active-motion', isMotion || live.switchingTo === 'motion');
       motionBtn.setAttribute('aria-pressed', isMotion ? 'true' : 'false');
       motionBtn.disabled = !connected || isMotion || live.busy || live.relaxing;
     }
