@@ -871,6 +871,24 @@ function liveUpdate() {
   const description = verified ? ` · ${live.target} · ${mode}` : '';
   if (linkState.textContent !== label) linkState.textContent = label;
   if (linkDetail.textContent !== description) linkDetail.textContent = description;
+  const stageModeSwitch = $('stageModeSwitch');
+  if (stageModeSwitch) {
+    stageModeSwitch.hidden = !connected;
+    const commBtn = $('stage-mode-commissioning');
+    const motionBtn = $('stage-mode-motion');
+    const isComm = bus?.mode === 'commissioning';
+    const isMotion = bus?.mode === 'motion';
+    if (commBtn) {
+      commBtn.classList.toggle('active', isComm);
+      commBtn.setAttribute('aria-pressed', isComm ? 'true' : 'false');
+      commBtn.disabled = !connected || isComm || live.busy || live.relaxing;
+    }
+    if (motionBtn) {
+      motionBtn.classList.toggle('active-motion', isMotion);
+      motionBtn.setAttribute('aria-pressed', isMotion ? 'true' : 'false');
+      motionBtn.disabled = !connected || isMotion || live.busy || live.relaxing;
+    }
+  }
   const connectionMode = $('live-connection-mode'), modeDetail = verified ? ` · ${mode}` : '';
   if (connectionMode && connectionMode.textContent !== modeDetail) connectionMode.textContent = modeDetail;
   link.classList.toggle('live-connected', verified);
@@ -1014,6 +1032,7 @@ function liveHandleClick(button) {
         liveUpdate();
         break;
       }
+      if (live.busy || live.relaxing || live.report?.bus?.mode === 'commissioning') break;
       liveConfirm('切换到 commissioning 标定模式', '请确认机器人已被轻扶或背部朝下放平。确认后会先全部卸力，再重启 robotd 进入标定模式（约 5–15 秒）。', '确认卸力并切换',
         () => liveSwitchMode('commissioning'));
       break;
@@ -1023,6 +1042,7 @@ function liveHandleClick(button) {
         liveUpdate();
         break;
       }
+      if (live.busy || live.relaxing || live.report?.bus?.mode === 'motion') break;
       liveConfirm('切换到 motion 运动模式', '确认全部关节和 IMU 已核验无误。切换会校验标定并重启 robotd 进入运动模式，不会自动站起。', '确认切到运动模式',
         () => liveSwitchMode('motion'));
       break;
@@ -1134,6 +1154,8 @@ function liveToggle() {
     clearTimeout(padTimer);
     S.pad.sub = 'ready';
   }
+  const stageModeSwitch = $('stageModeSwitch');
+  if (stageModeSwitch && !live.mode) stageModeSwitch.hidden = true;
   const password = $('live-password');
   if (password) password.value = live.remember ? liveSavedPassword() : '';
   live.pendingKey = null;

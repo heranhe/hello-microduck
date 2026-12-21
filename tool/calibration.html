@@ -40,7 +40,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,380px);min-he
 #stage{position:absolute;inset:0;background:radial-gradient(58% 58% at 50% 50%,var(--stage-hi),var(--stage));overflow:hidden}
 #stage canvas{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 #stageTag{position:absolute;left:14px;top:12px;font-size:13px;color:var(--muted);pointer-events:none;z-index:3}
-#idSwitch{position:absolute;right:12px;top:9px;z-index:3;display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
+#stageTopRight{position:absolute;right:12px;top:9px;z-index:4;display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end}
+#idSwitch{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
 #idSwitch input{accent-color:var(--ink);margin:0}
 #idLayer{position:absolute;inset:0;z-index:2;pointer-events:none}
 #idLayer svg{position:absolute;inset:0;width:100%;height:100%}
@@ -175,8 +176,16 @@ main{display:block;position:relative;min-height:0;height:100%}
 #stage{background:var(--bg)}
 #panel{position:absolute;top:14px;right:14px;bottom:14px;width:min(var(--pw),calc(100% - 28px));background:var(--glass);border:2px solid var(--frame);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 #stageTag{color:var(--muted);font:12px/1.4 var(--mono)}
-#idSwitch{right:calc(var(--pw) + 40px);font:12px/1.4 var(--mono)}
+#stageTopRight{right:calc(var(--pw) + 28px)}
+#idSwitch{font:12px/1.4 var(--mono)}
 #idSwitch input{accent-color:var(--act)}
+.stage-mode-switch{display:inline-flex;border:1px solid var(--frame);background:var(--glass);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.stage-mode-switch button{border:0;background:transparent;color:var(--muted);padding:5px 10px;font:700 12px/1.2 var(--mono);cursor:pointer;white-space:nowrap;transition:background-color .12s,color .12s}
+.stage-mode-switch button+button{border-left:1px solid var(--line)}
+.stage-mode-switch button:hover:not(:disabled){color:var(--ink);background:rgba(250,248,242,.08)}
+.stage-mode-switch button.active{background:var(--good);color:#101018;cursor:default}
+.stage-mode-switch button.active-motion{background:var(--act);color:#101018;cursor:default}
+.stage-mode-switch button:disabled:not(.active):not(.active-motion){opacity:.45;cursor:default}
 #dock{right:calc(var(--pw) + 40px);border:1px dashed var(--sim);border-radius:0;background:var(--glass);font-size:12px}
 #dock select,#dock .sbtn{border-radius:0;border:1px solid var(--line);background:var(--surface);font-size:12px}
 h1{font:900 28px/1.2 var(--display);letter-spacing:.03em}
@@ -344,7 +353,7 @@ ul.plain li.go::before{content:"…";color:var(--act)}
   #stageWrap{position:static}
   #panel{position:static;width:auto;border-width:2px 0 0}
   #dock{right:auto;background:var(--surface);border-width:1px 0}
-  #idSwitch{right:12px}
+  #stageTopRight{right:12px}
 }
 
 /* 可选流程、逐关节修正：沿用现有黑底线框与粉色选中态。 */
@@ -398,7 +407,13 @@ ul.plain li.go::before{content:"…";color:var(--act)}
     <div id="stageWrap">
       <section id="stage" aria-label="MicroDuck 3D 指引">
         <div id="stageTag">正在加载模型…</div>
-        <label id="idSwitch" hidden><input id="idToggle" type="checkbox" checked> 显示舵机 ID</label>
+        <div id="stageTopRight">
+          <label id="idSwitch" hidden><input id="idToggle" type="checkbox" checked> 显示舵机 ID</label>
+          <div id="stageModeSwitch" class="stage-mode-switch" role="group" aria-label="快捷切换机器人模式" hidden>
+            <button type="button" id="stage-mode-commissioning" data-a="switchToCommissioning">标定模式</button>
+            <button type="button" id="stage-mode-motion" data-a="switchToMotion">运动模式</button>
+          </div>
+        </div>
         <div id="idLayer" hidden><svg aria-hidden="true"></svg></div>
       </section>
       <footer id="dock" aria-label="模拟实机控制，正式版没有这一栏"></footer>

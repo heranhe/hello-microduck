@@ -1,1 +1,1 @@
-772dfc70266746e5728fdd0b7f9cf5ce7fd3b255a0048ceeb50664067dce9129  hello-microduck-local.zip
+60397a5161260ef3f8ab2d482aa50f8baec9e6c297bc5ff5a1c8666cdd41b1bf  hello-microduck-local.zip

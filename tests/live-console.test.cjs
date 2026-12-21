@@ -396,3 +396,40 @@ test('commissioning livePose reports true zero without HOME offset and liveModel
   run('liveAccept({connected: false})');
   assert.equal(run('liveModelImuQuat(performance.now())'), null);
 });
+
+test('stage top-right mode shortcut reflects commissioning/motion state and hides when disconnected', () => {
+  const {run} = fixture();
+  run(`
+    const mkBtn = () => ({
+      disabled: false,
+      attrs: {},
+      classes: new Set(),
+      classList: { toggle(name, on) { if (on) this._s.add(name); else this._s.delete(name); } },
+      setAttribute(k, v) { this.attrs[k] = v; },
+    });
+    const comm = mkBtn(); comm.classList._s = comm.classes;
+    const mot = mkBtn(); mot.classList._s = mot.classes;
+    const sw = {hidden: true};
+    globalThis.nodes = {
+      'live-message': {}, link: {classList:{toggle(){}}}, 'link-state': {}, 'link-detail': {},
+      'live-relax': {}, 'mode-toggle': {}, 'live-connection-action': {},
+      stageModeSwitch: sw, 'stage-mode-commissioning': comm, 'stage-mode-motion': mot,
+    };
+    $ = id => nodes[id] || null;
+    globalThis.document = {querySelectorAll: () => []};
+    globalThis.R = null;
+    liveUpdate = updatePanel;
+    liveAccept({connected: true, target: 'radxa@fixture.local', bus: {mode: 'commissioning', torque_state: 'off', updated_at_us: 1000, last_sample: {at_us: 960, servos: [{id: 20, joint: J[0].key, position_raw: 2050}]}}});
+    liveUpdate();
+  `);
+  assert.equal(run('nodes.stageModeSwitch.hidden'), false);
+  assert.equal(run('nodes["stage-mode-commissioning"].classes.has("active")'), true);
+  assert.equal(run('nodes["stage-mode-commissioning"].disabled'), true);
+  assert.equal(run('nodes["stage-mode-motion"].disabled'), false);
+  run(`live.report.bus.mode = 'motion'; liveUpdate();`);
+  assert.equal(run('nodes["stage-mode-motion"].classes.has("active-motion")'), true);
+  assert.equal(run('nodes["stage-mode-motion"].disabled'), true);
+  assert.equal(run('nodes["stage-mode-commissioning"].disabled'), false);
+  run(`liveAccept({connected: false}); liveUpdate();`);
+  assert.equal(run('nodes.stageModeSwitch.hidden'), true);
+});
