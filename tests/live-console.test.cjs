@@ -393,6 +393,12 @@ test('commissioning livePose reports true zero without HOME offset and liveModel
   advance(600);
   assert.equal(run('liveFresh()'), false);
   assert.deepEqual(JSON.parse(JSON.stringify(run('liveModelImuQuat(performance.now())'))), qBack);
+  // Switching to motion mode without IMU must clear stale commissioning tilt instead of hovering sideways.
+  run(`liveAccept({connected: true, bus: {mode: 'motion', phase: 'control', fresh_sample: true, native: {sample_age_ms: 10, joints: []}}})`);
+  assert.equal(run('liveModelImuQuat(performance.now())'), null);
+  // Motion mode with live bus.imu.gravity updates immediately.
+  run(`liveAccept({connected: true, bus: {mode: 'motion', phase: 'control', fresh_sample: true, imu: {ready: true, valid: true, gravity: [0, 0, -1]}, native: {sample_age_ms: 10, joints: []}}})`);
+  assert.deepEqual(JSON.parse(JSON.stringify(run('liveModelImuQuat(performance.now())'))), [1, 0, 0, 0]);
   run('liveAccept({connected: false})');
   assert.equal(run('liveModelImuQuat(performance.now())'), null);
 });

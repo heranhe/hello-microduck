@@ -254,13 +254,19 @@ function liveGravityQuaternion(g) {
   return [raw[0] / qn, raw[1] / qn, raw[2] / qn, raw[3] / qn];
 }
 
-const liveImuState = {report: null, from: null, target: null, quat: null, startedAt: 0};
+const liveImuState = {report: null, mode: null, from: null, target: null, quat: null, startedAt: 0};
 function liveModelImuQuat(now = performance.now()) {
   const connected = liveConnected();
+  const mode = live.report?.bus?.mode || null;
   if (!connected) {
     liveImuState.report = null;
+    liveImuState.mode = null;
     liveImuState.from = liveImuState.target = liveImuState.quat = null;
     return null;
+  }
+  if (liveImuState.mode !== mode) {
+    liveImuState.mode = mode;
+    liveImuState.from = liveImuState.target = liveImuState.quat = null;
   }
   if (liveImuState.report !== live.report) {
     const g = liveImuGravity(now);
@@ -957,13 +963,15 @@ function liveUpdate() {
   }
   const imu = $('live-imu');
   if (imu) {
-    const data = fresh && liveSample()?.imu;
+    const data = fresh && (liveSample()?.imu || live.report?.bus?.imu);
     const quat = liveCalibration()?.imu_mount_quat;
     const quatLine = Array.isArray(quat) ? `\n已保存安装四元数：${quat.map(v => Number(v).toFixed(4)).join(', ')}` : '';
+    const verifiedFlag = data?.mount_verified ?? liveCalibration()?.imu_mount_verified;
+    const modeHint = bus?.mode === 'motion' ? '\n（当前处于 motion 运动模式；如需保存安装确认，请先切回标定模式）' : '';
     imu.textContent = data
-      ? `IMU ${data.valid && data.ready ? '就绪' : '未就绪'} · 安装 ${data.mount_verified ? '已确认' : '待确认'}\n重力 XYZ：${data.gravity?.map(value => value.toFixed(3)).join(' / ') || '—'}${quatLine}`
+      ? `IMU ${data.valid && data.ready ? '就绪' : '未就绪'} · 安装 ${verifiedFlag ? '已确认' : '待确认'}\n重力 XYZ：${data.gravity?.map(value => value.toFixed(3)).join(' / ') || '—'}${quatLine}${modeHint}`
       : bus?.mode === 'motion'
-        ? `当前处于运动模式。核对 IMU 的重力方向及写入安装确认，请先切换到 commissioning 标定模式。${quatLine}`
+        ? `当前处于运动模式，等待 IMU 重力反馈…${quatLine}`
         : `等候有效 IMU 反馈${quatLine}`;
   }
   if ($('live-ready')) $('live-ready').textContent = liveMotorReady() ? '标定模式 · 已确认卸力' : bus?.mode === 'motion'

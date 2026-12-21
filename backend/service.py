@@ -39,7 +39,7 @@ with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
 BUS_MONITOR = '''import json,socket,struct,sys,threading,time
 path=sys.argv[1]
 raw_lock=threading.Lock()
-raw_state={'ts':0.0,'bus':None}
+raw_state={'ts':0.0,'bus':None,'imu_ts':0.0,'imu_g':None}
 def _merge(base,cur):
  out=dict(base)
  for k,v in cur.items():
@@ -106,9 +106,17 @@ def _raw_loop():
       if isinstance(ch,dict) and isinstance(ch.get('bus'),dict): base=ch['bus']
      elif kind in (2,4):
       data=_decode(payload)
-      if isinstance(data,dict) and isinstance(data.get('bus'),dict):
-       merged=_merge(base,data['bus'])
-       with raw_lock: raw_state['ts']=time.monotonic(); raw_state['bus']=merged
+      if isinstance(data,dict):
+       now_m=time.monotonic()
+       if isinstance(data.get('bus'),dict):
+        merged=_merge(base,data['bus'])
+        with raw_lock: raw_state['ts']=now_m; raw_state['bus']=merged
+       st=data.get('state')
+       if isinstance(st,dict):
+        sf=st.get('safety')
+        g=sf.get('gravity') if isinstance(sf,dict) else None
+        if isinstance(g,list) and len(g)==3 and all(isinstance(v,(int,float)) for v in g):
+         with raw_lock: raw_state['imu_ts']=now_m; raw_state['imu_g']=g
   except Exception:
    time.sleep(0.2)
 raw_thread=threading.Thread(target=_raw_loop,daemon=True)
@@ -135,6 +143,11 @@ with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
       if not raw_thread.is_alive() or time.monotonic()>=deadline:
        break
       time.sleep(0.02)
+    elif isinstance(res,dict) and res.get('mode')=='motion' and res.get('imu') is None:
+     with raw_lock: its,ig=raw_state['imu_ts'],raw_state['imu_g']
+     if isinstance(ig,list) and time.monotonic()-its<2.0:
+      res['imu']={'ready':True,'valid':True,'gravity':ig}
+      line=(json.dumps(reply)+'\\n').encode()
    except Exception:
     pass
    sys.stdout.buffer.write(line)
