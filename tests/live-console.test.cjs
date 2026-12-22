@@ -14,8 +14,8 @@ function fixture({calibrationResponse, statusResponse, sessionResponse} = {}) {
   const joint = {id: 20, key: 'left_hip_yaw'};
   const report = () => connected ? {
     connected, target: 'radxa@fixture.local',
-    bus: {mode:'commissioning', torque_state:'off', updated_at_us:1000,
-      last_sample:{at_us:950, servos:[{id:20, joint:joint.key, position_raw:2050}]}},
+    bus: {mode:'commissioning', torque_state:'off', updated_at_us:now * 1000,
+      last_sample:{at_us:now * 1000 - 50, servos:[{id:20, joint:joint.key, position_raw:2050}]}},
   } : {connected};
   const context = vm.createContext({
     K: Math.PI * 2 / 4096, J: [joint], reduced:false, render(){}, $(){return null}, AbortSignal,
@@ -94,7 +94,7 @@ test('connection status and the header action follow login, feedback loss and co
   assert.match(run('panelMarkup'), /连接 MicroDuck/);
   assert.equal(run(`nodes['link-state'].textContent`), 'SSH 已断开');
   assert.equal(run(`nodes['live-connection-action'].textContent`), '重连');
-  assert.equal(run(`nodes['live-relax'].disabled`), true);
+  assert.equal(run(`nodes['live-relax'].hidden`), true);
   run(`liveHandleClick({dataset:{a:'liveConnectionAction'}})`);
   assert.equal(run(`nodes['live-password'].focused`), true);
   assert.equal(requests.filter(request => request.route === '/api/connect').length, 1);
@@ -218,40 +218,6 @@ test('motion mode reads native joint positions without a commissioning last_samp
   assert.equal(run('liveServo(J[0])'), null);
 });
 
-test('relax in motion mode succeeds cleanly without a mode error', async () => {
-  const requests = [];
-  let now = 1000;
-  const joint = {id: 20, key: 'left_hip_yaw', zone: 'left', dir: 1, lo: -25, hi: 30};
-  const context = vm.createContext({
-    K: Math.PI * 2 / 4096, J: [joint], reduced: false, render(){}, $(){return null}, AbortSignal,
-    performance: {now: () => now}, setInterval(){},
-    isBusy(){return false}, tuneDirty(){return false}, S: {pad: {sub: 'ready'}},
-    fetch: async (route, options) => {
-      const body = options.body && JSON.parse(options.body);
-      requests.push({route, body});
-      if (route === '/api/session') return {ok:true, json:async () => ({mode:'real', token:'t'})};
-      if (route === '/api/command') return {ok:true, json:async () => ({result:{ok:true, torque:'off'}})};
-      if (route === '/api/calibration') return {ok:true, json:async () => ({result:{calibration:{joints:[]}}})};
-      return {ok:true, json:async () => ({result:{
-        connected: true, target: 'radxa@fixture.local',
-        bus: {mode: 'motion', phase: 'control', fresh_sample: true, native: {
-          sample_age_ms: 10, torque_state_confirmed: false,
-          joints: [{id: 20, name: joint.key, position_raw: 2048, position_rad: 0, feedback_fresh: true, sample_age_ms: 10}],
-        }},
-      }})};
-    },
-    localStorage: {getItem(){return 'local-fixture-example'}, setItem(){}},
-  });
-  vm.runInContext(source, context);
-  const run = input => vm.runInContext(input, context);
-  run('liveUpdate = () => {}');
-  await run('liveStart()');
-  await run(`liveOperate({action:'relax'}, 'robotd 已确认卸力。')`);
-  assert.equal(run('live.error'), '');
-  assert.equal(run('live.notice'), 'robotd 已确认卸力。');
-  assert.equal(requests.find(r => r.route === '/api/command').body.action, 'relax');
-});
-
 test('liveSwitchMode calls /api/switch-mode and transitions to commissioning', async () => {
   const requests = [];
   let mode = 'motion';
@@ -267,7 +233,7 @@ test('liveSwitchMode calls /api/switch-mode and transitions to commissioning', a
       if (route === '/api/session') return {ok:true, json:async () => ({mode:'real', token:'t'})};
       if (route === '/api/switch-mode') {
         mode = body.target;
-        return {ok:true, json:async () => ({result:{switched:true, already:false, mode, bus:{mode, torque_state:'off', updated_at_us:1000, last_sample:{at_us:990, servos:[{id:20, joint:joint.key, position_raw:2048}]}}}})};
+        return {ok:true, json:async () => ({result:{switched:true, already:false, torque_off:true, mode, bus:{mode, torque_state:'off', updated_at_us:1000, last_sample:{at_us:990, servos:[{id:20, joint:joint.key, position_raw:2048}]}}}})};
       }
       if (route === '/api/calibration') return {ok:true, json:async () => ({result:{calibration:{joints:[]}}})};
       return {ok:true, json:async () => ({result:{
@@ -300,10 +266,10 @@ test('liveCapturePayload preserves saved direction and limits and liveCheckCaptu
     ]}};
   `);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(run('liveCapturePayload(ankle)'))), {
-    action: 'capture', id: 24, supported: true, angle_deg: 0, direction: -1, min_deg: -70, max_deg: 70,
+    action: 'capture', id: 24, supported: true, angle_deg: 0, direction: -1, direction_measured: true, min_deg: -70, max_deg: 70,
   });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(run('liveCapturePayload(mouth)'))), {
-    action: 'capture', id: 34, supported: true, angle_deg: 0, direction: 1, min_deg: -5, max_deg: 30,
+    action: 'capture', id: 34, supported: true, angle_deg: 0, direction: null, direction_measured: false, min_deg: -5, max_deg: 30,
   });
   assert.equal(run('liveCheckCaptureWindow(ankle, -10, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).ok'), false);
   assert.equal(run('liveCheckCaptureWindow(ankle, 200, {angle_deg:0, direction:-1, min_deg:-70, max_deg:70}).ok'), false);
@@ -438,4 +404,243 @@ test('stage top-right mode shortcut reflects commissioning/motion state and hide
   assert.equal(run('nodes["stage-mode-commissioning"].disabled'), false);
   run(`liveAccept({connected: false}); liveUpdate();`);
   assert.equal(run('nodes.stageModeSwitch.hidden'), true);
+});
+
+// ───── 审查修复的回归测试 ─────
+// 按页面真实顺序加载：先 live.js，再执行 calibration.html 里的关节表（J、HOME 都是 const）
+const page = fs.readFileSync(path.join(__dirname, '../tool/calibration.html'), 'utf8');
+const tables = page.slice(page.indexOf('const J=['), page.indexOf('const CALIBRATION_ZERO_POSE'));
+function robot({respond = {}, status, calibration = []} = {}) {
+  const requests = [], store = {}, nodes = {};
+  let now = 1000, tick;
+  const node = id => nodes[id] ??= {hidden: true, classList: {toggle(){}, remove(){}}, setAttribute(){}, textContent: ''};
+  const context = vm.createContext({
+    reduced: false, html: String.raw, AbortSignal, URL, Blob, document: {querySelectorAll: () => []},
+    performance: {now: () => now}, setInterval(callback){tick = callback}, render(){},
+    isBusy: () => false, tuneDirty: () => false, S: {pad: {}},
+    localStorage: {getItem: key => store[key] ?? null, setItem: (key, value) => {store[key] = value}, removeItem: key => {delete store[key]}},
+    fetch: async (route, options = {}) => {
+      const name = route.slice(5), body = options.body && JSON.parse(options.body);
+      requests.push({name, body, token: options.headers?.['X-Session-Token']});
+      const custom = respond[name]?.(body, options.headers);
+      if (custom instanceof Error) throw custom;
+      if (custom?.error) return {ok: false, status: custom.status || 502, json: async () => custom};
+      const base = {
+        session: {mode: 'real', token: 't'},
+        calibration: {calibration: {joints: calibration}},
+        status: status ? status(now) : {connected: false},
+      }[name];
+      const value = custom ?? base ?? {};
+      return {ok: true, status: 200, json: async () => name === 'session' ? value : {result: value}};
+    },
+  });
+  context.$ = id => ['live-message', 'live-relax', 'live-relax-status'].includes(id) ? node(id) : null;
+  vm.runInContext(source, context);
+  vm.runInContext(tables, context);
+  const run = input => vm.runInContext(input, context);
+  run('liveUpdate = () => { live.feedbackVisible = liveFresh(); liveRelaxUpdate(); }');
+  return {run, requests, store, nodes, advance(ms){now += ms}, tick: () => tick(),
+    count: name => requests.filter(request => request.name === name).length};
+}
+const IDS = {20:'left_hip_yaw',21:'left_hip_roll',22:'left_hip_pitch',23:'left_knee',24:'left_ankle',10:'right_hip_yaw',11:'right_hip_roll',12:'right_hip_pitch',13:'right_knee',14:'right_ankle',30:'neck_pitch',31:'head_pitch',32:'head_yaw',33:'head_roll',34:'mouth'};
+const commissioning = (now, raws = {}) => ({connected: true, target: 'radxa@duck', bus: {mode: 'commissioning', phase: 'ready', torque_state: 'off',
+  updated_at_us: now * 1000, last_sample: {at_us: now * 1000 - 50, servos: Object.entries(IDS).map(([id, joint]) => ({id: Number(id), joint, position_raw: raws[id] ?? 2048}))}}});
+const motion = (now, powered = true) => ({connected: true, target: 'radxa@duck', bus: {mode: 'motion', phase: 'control', cycle: now,
+  native: {sample_age_ms: 5, torque_state_confirmed: powered, joints: []}}});
+// 固件给未标定关节的占位值
+const blank = Object.entries(IDS).map(([id, name]) => ({id: Number(id), name, zero_raw: 2048, direction: 1, calibrated: false, min_rad: null, max_rad: null}));
+
+test('B1: 固件只说收到请求时不能显示已卸力，确认后才显示', async () => {
+  let confirmed = false;
+  const {run, nodes, requests, advance} = robot({status: now => motion(now, !confirmed), respond: {command: () => ({requested: true, confirmed})}});
+  await run('liveStart()');
+  await run('liveRelax()');
+  assert.deepEqual(requests.find(request => request.name === 'command').body, {action: 'relax'});
+  assert.match(nodes['live-relax-status'].className, /bad/);
+  assert.match(nodes['live-relax-status'].textContent, /没有确认卸力/);
+  confirmed = true;
+  advance(100);
+  await run('liveRelax()');
+  assert.match(nodes['live-relax-status'].className, /ok/);
+  // 之后又上力，旧的“已确认”要消失
+  confirmed = false; advance(100);
+  await run('liveRefresh()'); run('liveUpdate()');
+  assert.equal(nodes['live-relax-status'].hidden, true);
+});
+
+test('D1: 卸力一次点击就发出，忙碌、连按和掉线后都能用', async () => {
+  const {run, count, nodes} = robot({status: motion, respond: {command: () => ({confirmed: false})}});
+  await run('liveStart()');
+  run('live.busy = true; liveUpdate()');
+  assert.equal(nodes['live-relax'].hidden, false);
+  const first = run(`liveHandleClick({dataset: {a: 'liveRelax'}}); liveRelax()`);
+  assert.equal(count('command'), 2);
+  await first;
+  run('live.busy = false; liveAccept({connected: false, can_reconnect: true, reason: "断开"}); liveUpdate()');
+  assert.equal(nodes['live-relax'].hidden, false);
+  await run('liveRelax()');
+  assert.equal(count('command'), 3);
+});
+
+test('B3: 未标定关节不沿用固件占位方向，测出方向后才能批量写入', async () => {
+  const raws = {};
+  const {run, count, requests, advance} = robot({calibration: blank, status: now => commissioning(now, raws),
+    respond: {'command-batch': body => ({saved: true, count: body.joints.length})}});
+  await run('liveStart()');
+  await run('liveRefreshCalibration()');
+  await run(`liveCaptureGroup(J, '全身', {skipConfirm: true})`);
+  assert.equal(count('command-batch'), 0);
+  assert.match(run('live.error'), /15 颗没测过方向/);
+  assert.equal(run(`liveCheckCaptureWindow(BY.left_knee, 2048, liveCapturePayload(BY.left_knee)).ok`), false);
+  // 膝盖往箭头方向掰，读数减少，方向应为 −1
+  run('liveMeasureStart(BY.left_knee)');
+  raws[23] = 2048 - 60; advance(100); await run('liveRefresh()');
+  assert.equal(run('live.measure.key'), 'left_knee');
+  raws[23] = 2048 - 200; advance(100); await run('liveRefresh()');
+  assert.equal(run('live.measure'), null);
+  assert.equal(run('liveCapturePayload(BY.left_knee).direction'), -1);
+  // 跨过 0/4095 边界也按短弧判断
+  raws[24] = 4050; advance(100); await run('liveRefresh()');
+  run('liveMeasureStart(BY.left_ankle)');
+  raws[24] = 150; advance(100); await run('liveRefresh()');
+  assert.equal(run(`live.directions.get('left_ankle')`), 1);
+  raws[23] = raws[24] = 2048; advance(100); await run('liveRefresh()');
+  await run(`liveCaptureGroup([BY.left_knee], '左膝', {skipConfirm: true})`);
+  assert.deepEqual(requests.find(request => request.name === 'command-batch').body.joints.map(item => [item.id, item.direction, item.direction_measured]), [[23, -1, true]]);
+});
+
+test('B3: 掰错关节时不记录方向', async () => {
+  const raws = {};
+  const {run, advance} = robot({calibration: blank, status: now => commissioning(now, raws)});
+  await run('liveStart()');
+  run('liveMeasureStart(BY.left_knee)');
+  raws[13] = 2400; advance(100); await run('liveRefresh()');
+  assert.equal(run('live.measure.other.id'), 13);
+  assert.equal(run('live.directions.size'), 0);
+});
+
+test('B4: 进入演示会先断开实机，扭矩未确认时先询问', async () => {
+  let powered = true;
+  const {run, count} = robot({status: now => motion(now, powered), respond: {disconnect: () => ({connected: false})}});
+  run('globalThis.asked = 0; liveDialog = () => { asked++; }; $ = () => ({})');
+  await run('liveStart()');
+  run('$ = id => id === "confirmLive" ? (globalThis.button ??= {}) : null; liveToggle()');
+  assert.equal(run('asked'), 1);
+  assert.equal(run('live.mode'), true);
+  assert.equal(count('disconnect'), 0);
+  run('globalThis.dlg = {close(){}}; button.onclick()');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(count('disconnect'), 1);
+  assert.equal(run('live.mode'), false);
+});
+
+test('B5: 没有确认扭矩时，切换结果不说已卸力', async () => {
+  const {run} = robot({status: motion, respond: {'switch-mode': () => ({switched: true, torque_off: false, bus: {mode: 'commissioning', phase: 'waiting_for_bus'}})}});
+  await run('liveStart()');
+  const pending = run(`liveSwitchMode('commissioning')`);
+  assert.doesNotMatch(run('live.notice'), /已.*卸力/);
+  await pending;
+  assert.match(run('live.error'), /还没确认卸力/);
+});
+
+test('B6: 同一份快照反复返回时，超过 500 毫秒就算过期', async () => {
+  let frozen = null;
+  const {run, advance} = robot({status: now => frozen || commissioning(now)});
+  await run('liveStart()');
+  assert.equal(run('liveMotorReady()'), true);
+  frozen = commissioning(1000);
+  for (let i = 0; i < 8; i++) { advance(100); await run('liveRefresh()'); }
+  assert.equal(run('liveFresh()'), false);
+  assert.equal(run('liveMotorReady()'), false);
+  frozen = null; advance(100); await run('liveRefresh()');
+  assert.equal(run('liveFresh()'), true);
+});
+
+test('B9: 用页面真实的 HOME 检查限位', () => {
+  const {run} = robot();
+  assert.equal(run('typeof globalThis.HOME'), 'undefined');
+  const check = run('liveCheckCaptureWindow(BY.left_ankle, 2048, {angle_deg: 0, direction: 1, min_deg: -20, max_deg: 20})');
+  assert.equal(check.ok, false);
+  assert.match(check.reason, /HOME/);
+});
+
+test('B10 / D3: 不保存密码，清掉旧版明文；后台还有登录信息时自动恢复', async () => {
+  const {run, store, requests} = robot({respond: {connect: () => commissioning(1000)}, status: commissioning});
+  store['hello-microduck-ssh-password'] = 'old';
+  await run('liveStart()');
+  await run(`liveConnectRequest({target: 'radxa@duck', port: 22, password: '', socket: '/run/robotd.sock'}, {remember: true})`);
+  assert.equal(requests.find(request => request.name === 'connect').body.password, '');
+  await run(`liveConnectRequest({target: 'radxa@duck', port: 22, password: 'S3cret', socket: '/run/robotd.sock'}, {remember: true})`);
+  assert.doesNotMatch(JSON.stringify({...store, 'hello-microduck-ssh-password': ''}), /S3cret/);
+  assert.doesNotMatch(source, /123456789/);
+  const next = robot({status: () => ({connected: false, can_reconnect: true}), respond: {reconnect: () => commissioning(1000)}});
+  next.store['hello-microduck-autologin'] = '1';
+  await next.run('liveStart()');
+  assert.equal(next.count('reconnect'), 1);
+  assert.equal(next.count('connect'), 0);
+});
+
+test('B11: 后台重启后自动换新会话，不会卡在校验失败', async () => {
+  let token = 'a', connected = true;
+  const {run, requests} = robot({respond: {
+    session: () => ({mode: 'real', token}),
+    status: (body, headers) => headers['X-Session-Token'] !== token ? {error: '会话校验失败', status: 403} : connected ? commissioning(1000) : {connected: false},
+  }});
+  await run('liveStart()');
+  token = 'b'; connected = false;
+  await run('liveRefresh()');
+  assert.equal(run('live.token'), 'b');
+  assert.equal(run('liveConnected()'), false);
+  assert.match(run('live.notice'), /可能仍在上力/);
+  assert.equal(requests.filter(request => request.name === 'session').length, 2);
+});
+
+test('D2: 已标定的关节回中要输入正确编号', async () => {
+  const saved = blank.map(row => ({...row, calibrated: true, min_rad: -1.5, max_rad: 1.5}));
+  const {run, count, requests} = robot({calibration: saved, status: commissioning});
+  await run('liveStart()');
+  await run('liveRefreshCalibration()');
+  run(`globalThis.form = {}; liveDialog = () => {}; globalThis.dlg = {close(){}};
+    $ = id => id === 'live-center-form' ? form : null;
+    globalThis.type = value => form.onsubmit({preventDefault(){}, target: {elements: {ident: {value}}}});
+    liveAskCenter(BY.left_knee); type('24')`);
+  assert.equal(count('command'), 0);
+  assert.match(run('live.error'), /编号不一致/);
+  run(`type('23')`);
+  assert.equal(requests.find(request => request.name === 'command').body.calibrated_ack, 23);
+});
+
+test('D4: 陌生指纹先弹窗核对，确认后带着指纹重试', async () => {
+  let calls = 0;
+  const {run, requests} = robot({respond: {connect: body => body.fingerprint ? commissioning(1000) : (calls++, {error: '请核对', status: 409, fingerprint: 'SHA256:new', previous_fingerprint: 'SHA256:old'})}});
+  await run('liveStart()');
+  run('globalThis.ok = {}; globalThis.html = String.raw; liveDialog = text => { globalThis.text = text; }; $ = id => id === "confirmLive" ? ok : null; globalThis.dlg = {close(){}}');
+  await run(`liveConnectRequest({target: 'radxa@duck', port: 22, password: 'x', socket: '/s'})`);
+  assert.match(run('text'), /SHA256:old[\s\S]*SHA256:new/);
+  assert.equal(run('liveConnected()'), false);
+  run('ok.onclick()');
+  await new Promise(resolve => setImmediate(resolve));
+  const last = requests.filter(request => request.name === 'connect').at(-1).body;
+  assert.equal(last.fingerprint, 'SHA256:new');
+  assert.equal(last.replace_host_key, true);
+  assert.equal(calls, 1);
+});
+
+test('D8: 掉线保留草稿并自动重连，换机器人才清空', async () => {
+  let online = true;
+  const {run, count, advance, tick} = robot({status: now => online ? commissioning(now) : {connected: false, can_reconnect: true, reason: '断开'},
+    respond: {reconnect: () => online ? commissioning(1000) : {error: '连不上'}}});
+  await run('liveStart()');
+  run(`live.step = 'pose'; live.selected = 'left_knee'; live.drafts.set('left_knee', {min: '-30'}); live.directions.set('left_knee', -1)`);
+  online = false; await run('liveRefresh()');
+  assert.equal(run('liveConnected()'), false);
+  advance(1100); tick(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(count('reconnect'), 1);
+  assert.match(run('live.error'), /秒后再试/);
+  online = true; advance(2100); tick(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(run('liveConnected()'), true);
+  assert.equal(run('live.step'), 'pose');
+  assert.equal(run(`live.drafts.get('left_knee').min`), '-30');
+  run(`liveAccept({connected: true, target: 'radxa@other', bus: {}})`);
+  assert.equal(run('live.drafts.size + live.directions.size'), 0);
 });

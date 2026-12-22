@@ -3,6 +3,8 @@ __pycache__/
 node_modules/
 backend/.venv/
 backend/.state/
+# 旧版本留在项目目录里的 SSH 主机记录
+/hello-microduck/
 
 # wrangler files
 .wrangler

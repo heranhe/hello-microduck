@@ -2,6 +2,7 @@
 """Build the downloadable local service bundle without credentials or venvs."""
 import hashlib
 import json
+import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -9,9 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'site' / 'downloads'
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    archive = OUT / 'hello-microduck-local.zip'
+ARCHIVE = OUT / 'hello-microduck-local.zip'
+
+
+def bundle_files():
     files = []
     for directory in ['backend', 'tools/feetech', 'scripts', 'src', 'tool', 'docs']:
         for path in (ROOT / directory).rglob('*'):
@@ -22,8 +24,29 @@ def main():
         files.append(ROOT / name)
     # Include prebuilt tutorial assets for the local preview, never its downloads.
     files += [p for p in (ROOT / 'site').rglob('*') if p.is_file() and OUT not in p.parents and not any(x.startswith('.') for x in p.relative_to(ROOT).parts)]
+    return sorted(set(files))
+
+
+def check():
+    """下载包里的文件必须和源码逐字节一致，供 CI 使用。"""
+    expected = {'hello-microduck/' + p.relative_to(ROOT).as_posix(): p for p in bundle_files()}
+    with ZipFile(ARCHIVE) as bundle:
+        names = set(bundle.namelist())
+        stale = [n for n in sorted(names & set(expected)) if bundle.read(n) != expected[n].read_bytes()]
+    problems = stale + sorted(names ^ set(expected))
+    digest = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
+    if digest not in (OUT / 'SHA256SUMS.txt').read_text(encoding='utf-8'):
+        problems.append('SHA256SUMS.txt')
+    if problems:
+        sys.exit('下载包不是最新的，请运行 python3 build.py 后重新提交：\n' + '\n'.join(problems[:20]))
+    print('下载包与源码一致')
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    archive = ARCHIVE
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED, compresslevel=9) as bundle:
-        for path in sorted(set(files)):
+        for path in bundle_files():
             info = ZipInfo('hello-microduck/' + path.relative_to(ROOT).as_posix(), (2026, 11, 6, 0, 0, 0))
             info.compress_type = ZIP_DEFLATED
             info.external_attr = (path.stat().st_mode & 0xffff) << 16
@@ -42,4 +65,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    check() if '--check' in sys.argv else main()

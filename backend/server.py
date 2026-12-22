@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """hello-microduck local real-device service. Never served by Cloudflare Pages."""
 import argparse
+import errno
 import json
+import os
 import re
 import secrets
 import sys
@@ -10,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from service import HostKeyRequired, RobotConnectionError, RobotService, SudoPasswordRequired
+from service import BatchError, HostKeyChanged, HostKeyRequired, RobotConnectionError, RobotService, SudoPasswordRequired
 
 STATIC = Path(__file__).with_name('static')
 GUIDE = STATIC.parent.parent / 'tool' / 'calibration.html'
@@ -64,6 +66,14 @@ def make_handler(service, token):
             self.wfile.write(raw)
 
         def do_GET(self):
+            # 用 localhost 打开时跳到固定地址；其他 Host 仍然拒绝，防止 DNS 重绑定。
+            if self.headers.get('Host') == 'localhost:%s' % self.server.server_port and self.path == '/':
+                self.send_response(302)
+                self.send_header('Location', 'http://127.0.0.1:%s/' % self.server.server_port)
+                self.send_header('Content-Length', '0')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
             if not self.allowed():
                 return self.reply(403, {'error': '仅允许本机同源访问'})
             path = urlsplit(self.path).path
@@ -90,7 +100,9 @@ def make_handler(service, token):
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError('请求格式无效')
-                routes = {'/api/connect': service.connect, '/api/disconnect': lambda d: service.disconnect(),
+                routes = {'/api/connect': service.connect, '/api/reconnect': lambda d: service.reconnect(),
+                          '/api/backups': lambda d: service.backups(), '/api/restore': service.restore,
+                          '/api/disconnect': lambda d: service.disconnect(),
                           '/api/status': lambda d: service.status(), '/api/calibration': lambda d: service.calibration(),
                           '/api/command': service.command,
                           '/api/command-batch': service.command_batch,
@@ -98,17 +110,30 @@ def make_handler(service, token):
                 if self.path not in routes:
                     return self.reply(404, {'error': '不支持的接口'})
                 self.reply(200, {'result': routes[self.path](data)})
+            except HostKeyChanged as error:
+                self.reply(409, {'error': str(error), 'fingerprint': error.fingerprint,
+                                 'previous_fingerprint': error.previous})
             except HostKeyRequired as error:
                 self.reply(409, {'error': str(error), 'fingerprint': error.fingerprint})
             except SudoPasswordRequired as error:
                 self.reply(409, {'error': str(error), 'sudo_required': True})
-            except RobotConnectionError as error:
-                self.reply(502, {'error': str(error)})
+            except BatchError as error:
+                self.reply(502, {'error': str(error), 'batch': error.detail})
+            except TimeoutError:
+                self.reply(502, {'error': '等待机器人回复超时，这次操作的结果未知'})
             except ValueError as error:
                 self.reply(400, {'error': str(error)})
             except Exception as error:
-                self.reply(502, {'error': '%s: %s' % (type(error).__name__, error)})
+                # 自己抛出的 RuntimeError 已经是给人看的说明；其他异常保留类型便于排查。
+                text = str(error) if isinstance(error, RuntimeError) and str(error) else '%s: %s' % (
+                    type(error).__name__, error or '没有更多信息')
+                self.reply(502, {'error': text})
     return Handler
+
+
+class ConsoleServer(ThreadingHTTPServer):
+    # Windows 的 SO_REUSEADDR 会让两个中控同时占用一个端口。
+    allow_reuse_address = os.name != 'nt'
 
 
 def main():
@@ -123,8 +148,13 @@ def main():
     except ImportError:
         sys.exit('请先执行 python -m pip install -r backend/requirements.txt（使用后端虚拟环境）')
     service = RobotService()
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(service, secrets.token_urlsafe(32)))
     url = 'http://127.0.0.1:%s/' % args.port
+    try:
+        server = ConsoleServer(('127.0.0.1', args.port), make_handler(service, secrets.token_urlsafe(32)))
+    except OSError as error:
+        if error.errno in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+            sys.exit('端口 %s 打不开，中控可能已经在运行。先看看 %s 能不能打开，或加 --port 换一个端口。' % (args.port, url))
+        raise
     print('hello-microduck 本机实机调试服务：' + url, flush=True)
     print('仅监听本机。需要机器人已运行支持 robot.busStatus / robot.busCommand 的 robotd。', flush=True)
     if not args.no_browser:
@@ -135,7 +165,12 @@ def main():
         pass
     finally:
         server.server_close()
-        service.disconnect()
+        if service.target:
+            print('中控已退出。舵机可能仍在上力，请扶住机器人并确认状态。', flush=True)
+        try:
+            service.disconnect()
+        except RuntimeError as error:
+            print(error, flush=True)
 
 
 if __name__ == '__main__':

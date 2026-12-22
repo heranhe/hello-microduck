@@ -224,13 +224,13 @@ SH1.0 那头插到 **J5**，1 号脚在靠近 J6 的一侧。
 
 实机标定需要先在自己的电脑上安装、启动与机器人固件匹配的调试服务，再打开本机地址，由本地服务连接 MicroDuck。每个舵机装得都有一点不一样，标定就是告诉它各关节的“正中间”在哪。
 
-**本机中控台启动后，七步标定向导直接进入 [SSH 实机模式](backend/README.md)。** 右上角「体验演示」在同一个向导里切换到模拟数据。支持 SSH、总线/IMU 原始反馈、单关节标定写入、IMU 安装确认、卸力及拆下舵盘后的单颗回中位；不包含机器人固件，不自动切换服务，也不提供行走策略启用。
+**本机中控台启动后，七步标定向导直接进入 [SSH 实机模式](backend/README.md)。** 右上角「体验演示」在同一个向导里切换到模拟数据。支持 SSH、总线/IMU 原始反馈、标定与运动模式一键切换、测方向、单关节和批量标定、标定备份与恢复、IMU 安装确认、卸力及拆下舵盘后的单颗回中位；不包含机器人固件，也不提供行走策略启用。
 
 **下载部署：**完整解压[本机调试包](https://hello-microduck.pages.dev/downloads/hello-microduck-local.zip)，安装 Python 3.9+。macOS 双击 `start.command`（或执行 `bash start.command`），Windows 双击 `start.cmd`（需 Python Launcher），Linux 执行 `bash start.command`。首次启动联网安装 Paramiko，随后打开 <http://127.0.0.1:8098/>。在首页填写机器人 SSH 地址、密码或使用已配置的密钥，再点击「连接并读取状态」。
 
 **连接失败时，先确认机器人主板已通电并完成启动。** 检查电脑与机器人的局域网连接和机器人当前 IP，再根据提示检查 SSH 端口、认证或 robotd。[网页教程的连接排查](https://hello-microduck.pages.dev/feetech/#ssh-troubleshooting)
 
-机器人需已有支持 `robot.busStatus` / `robot.busCommand` 的飞特版 robotd，默认 socket `/run/robotd.sock`；标定写入要求机器人处于 `commissioning` 模式，按固件说明准备。首次 SSH 连接需核对主机指纹；密码不保存。**本次完成协议夹具与自动测试，尚未进行真实机器人验收**，先核对固件和只读反馈再操作。摄像头、ToF、手柄与行走尚未接入本后台。
+机器人需已有支持 `robot.busStatus` / `robot.busCommand` 的飞特版 robotd，默认 socket `/run/robotd.sock`；标定写入要求机器人处于 `commissioning` 模式，可在页面里切换。首次 SSH 连接需核对主机指纹；密码只留在本机后台的内存里，不写入浏览器或文件。**本次完成协议夹具与自动测试，尚未进行真实机器人验收**，先核对固件和只读反馈再操作。摄像头、ToF、手柄与行走尚未接入本后台。
 
 [在线七步预览](https://hello-microduck.pages.dev/tool/)使用同一套界面，仅提供模拟演示。
 
@@ -264,7 +264,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 | 6 | 试站 | 让它慢慢站起来；局部有偏差可以只重标一颗，或按 0.1° / 0.5° 微调 |
 | 7 | 手柄（可选） | 连上手柄，学几个常用按键 |
 
-> **现在是演示版：**调试工具用模拟数据，可以先熟悉流程，还不会连接或控制真实的 MicroDuck。标定和修正只在本次页面会话中保留，刷新后重置。
+> **在线页面是演示版：**在线预览和本机的「体验演示」用模拟数据，标定和修正只在本次页面会话中保留，刷新后重置。**本机中控启动后默认是实机模式**，会读取并控制你的 MicroDuck，操作前先托住机身。
 
 **训练实验室也需要先在本机安装、启动**，见 [microduck-lab-cloud 快速开始](https://github.com/heranhe/microduck-lab-cloud#quick-start)。
 
@@ -279,7 +279,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 
 #### 1–3　连接、检查、摆零位
 
-- **连接演示：**保留示例地址 `radxa@microduck.local`，密码留空，点击“模拟连接”。当前不发送 SSH 请求；真实连接需要实机版本的本地服务。
+- **连接演示：**保留示例地址 `radxa@microduck.local`，密码留空，点击“模拟连接”。演示不发送 SSH 请求；真实连接请用本机中控的实机模式。
 - **检查：**读 15 颗舵机的编号和当前位置。全部在线显示“舵机全部正常在线”，有异常会直接点名是哪个 ID。点模型上的舵机或编号，可以单独高亮查看，其余变成半透明。
 - **摆零位：**按屏幕上的样子把左腿、右腿、头摆正，再点“设为零位”。可以整个部位一起设，也可以展开后一颗一颗设。如果某颗舵机在装配时被转过头、超出这个关节的范围，会提示你拆下来转回 `2048` 再装回去。
 
@@ -313,7 +313,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 
 让手柄进入配对模式，点“开始连接”，指示灯快闪就对了；连上以后学几个常用按键。不用手柄可以点“跳过，以后再说”。
 
-> 标定、微调和检查结果都只在当前页面会话里保留，刷新后重置；刷新时如果有没保存的微调，会先提示。完整的交互规则在 [docs/calibration-interaction.md](docs/calibration-interaction.md)。
+> 演示里的标定、微调和检查结果都只在当前页面会话里保留，刷新后重置；刷新时如果有没保存的微调，会先提示。完整的交互规则在 [docs/calibration-interaction.md](docs/calibration-interaction.md)。
 
 ---
 

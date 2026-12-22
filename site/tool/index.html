@@ -383,11 +383,20 @@ ul.plain li.go::before{content:"…";color:var(--act)}
 
 #live-message{white-space:pre-line;overflow-wrap:anywhere}
 .live-options{margin-top:10px}.live-data{white-space:pre-wrap;overflow:auto;max-height:240px;font:12px/1.6 var(--mono);color:var(--muted)}
-#mode-toggle,#live-relax,#live-connection-action{white-space:nowrap}.hr{margin-left:auto;gap:10px}
+#mode-toggle,#live-connection-action{white-space:nowrap}.hr{margin-left:auto;gap:10px}
 #mode-toggle,#live-connection-action{padding:5px 8px;text-decoration:none;border:1px solid var(--line);color:var(--ink)}
 #live-connection-action:disabled{opacity:.4;cursor:default}
 #link.live-status{color:var(--muted)}#link.live-connected{color:var(--good)}
-#live-relax{color:var(--bad)}#live-relax:disabled{opacity:.4;cursor:default}
+/* 急停：固定在左下角，手机上固定在底部，不随页面滚动 */
+#estop-bar{position:fixed;z-index:40;left:max(16px,env(safe-area-inset-left,0px));bottom:max(16px,env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:12px;max-width:calc(100vw - var(--pw) - 60px);pointer-events:none}
+#estop-bar>*{pointer-events:auto}
+.estop{flex:none;min-height:60px;padding:12px 24px;border:3px solid #101018;background:var(--bad);color:#101018;font:900 20px/1.2 var(--sans);cursor:pointer;box-shadow:0 0 0 2px var(--bad)}
+.estop:hover,.estop:focus-visible{background:var(--ink)}
+.estop.inline{width:100%;margin-top:14px;min-height:52px;font-size:17px}
+.estop-status{margin:0;padding:10px 14px;background:var(--surface);border:2px solid var(--frame);font-size:14px;overflow-wrap:anywhere}
+.estop-status.ok{border-color:var(--good);color:var(--good)}.estop-status.bad{border-color:var(--bad);color:var(--bad);font-weight:700}
+.fp{overflow-wrap:anywhere;font:12px/1.5 var(--mono)}.backup-list{max-height:40vh;overflow:auto}
+@media (max-width:820px){#estop-bar{left:0;right:0;bottom:0;max-width:none;flex-direction:column-reverse;align-items:stretch;gap:0;padding-bottom:env(safe-area-inset-bottom,0px);background:var(--bg)}#estop-bar:has(.estop[hidden]):has(.estop-status[hidden]){display:none}#app{padding-bottom:84px}.estop{border-width:0}}
 .sv.cal b::after{content:"✓";margin-left:3px;color:var(--good);font-weight:700}
 .mode-actions{display:grid;gap:8px}
 .adv-box{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
@@ -403,7 +412,7 @@ ul.plain li.go::before{content:"…";color:var(--act)}
     <div class="brandbox"><div class="brandrow"><b id="mode-brand">MicroDuck 标定 · 演示</b><button class="unoff" data-a="about" title="这是非官方工具，点开看说明">非官方</button></div>
       <div class="ghrow"><span>训练个性化动作</span><a class="ghbtn" href="https://github.com/heranhe/microduck-lab-cloud" target="_blank" rel="noopener" title="打开我的训练实验室：训练、世界模拟、动作编辑和云端 GPU">GitHub ↗</a></div></div>
     <ol id="rail" aria-label="标定进度"></ol>
-    <div class="hr"><span id="link" role="status"><span id="link-state"></span><span id="link-detail"></span></span><button type="button" class="link" id="live-connection-action" data-a="liveConnectionAction" hidden>登录</button><button class="link" data-a="adv">高级模式</button><button class="link" id="live-relax" data-a="liveRelax" hidden disabled>停止并卸力</button><button class="link" id="mode-toggle" data-a="liveToggle" hidden>体验演示</button></div>
+    <div class="hr"><span id="link" role="status"><span id="link-state"></span><span id="link-detail"></span></span><button type="button" class="link" id="live-connection-action" data-a="liveConnectionAction" hidden>登录</button><button class="link" data-a="adv">高级模式</button><button class="link" id="mode-toggle" data-a="liveToggle" hidden>体验演示</button></div>
   </header>
   <main>
     <div id="stageWrap">
@@ -424,6 +433,7 @@ ul.plain li.go::before{content:"…";color:var(--act)}
   </main>
 </div>
 
+<div id="estop-bar"><button type="button" class="estop" id="live-relax" data-a="liveRelax" title="快捷键 Alt+X" hidden>停止并卸力</button><p id="live-relax-status" class="estop-status" role="alert" hidden></p></div>
 <dialog id="dlg"></dialog>
 <div id="toasts" aria-live="polite"></div>
 
@@ -1079,7 +1089,7 @@ function render(){
     $('link').classList.toggle('live-status',live.mode);
     if(live.mode)$('link').removeAttribute('title');
     if(!live.mode)$('link').classList.remove('live-connected');
-    $('live-relax').hidden=!live.mode&&!liveConnected();
+    liveRelaxUpdate();
     if(live.mode){liveRender();return}
     $('dock').hidden=false;
   }
@@ -1264,6 +1274,8 @@ document.addEventListener('input',e=>{
   if(e.target.id==='sshAddr')S.conn.addr=e.target.value;
   if(e.target.id==='hand'){initAudio();const k=driveKey(),v=+e.target.value/100;sim.script=[];sim.q[k]=v>=0?v*sim.hi[k]:-v*sim.lo[k]}
 });
+// 实机急停快捷键：Alt+X，输入框和弹窗里同样有效
+document.addEventListener('keydown',e=>{if(inLiveMode()&&e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.repeat&&e.code==='KeyX'){e.preventDefault();liveRelax()}});
 document.addEventListener('keydown',e=>{if(inLiveMode()||e.code!=='Space'||e.target.closest('button,select,input,textarea,dialog'))return;const b=document.querySelector('[data-primary]');if(b){e.preventDefault();b.click()}});
 function showSel(){
   const k=selKey(),el=$('selLine');
@@ -1304,8 +1316,9 @@ function openAbout(){
    <li>其余页面和流程的代码由本页作者编写。</li>
   </ul>
   <p>文中出现的 MicroDuck、Xbox、飞特、GameSir 等名称归各自所有者，只用来说明兼容关系。</p>
-  <p><b>目前是演示原型：</b>所有数据都是模拟的，不会连接或控制真实 MicroDuck。按现状提供，不作任何担保。</p>
+  <p>${inLiveMode()?html`<b>现在是实机模式：</b>会通过 SSH 读取并控制你的 MicroDuck。还没有完成真实机器人验收，请先托住机身再操作。`:html`<b>现在是演示：</b>所有数据都是模拟的，不会连接或控制真实 MicroDuck。`}按现状提供，不作任何担保。</p>
   <div class="dlgbtns"><span></span><button class="btn main" id="closeDlg">知道了</button></div></div>`);
+  if(inLiveMode())liveDialogEstop();
   dlg.showModal();$('closeDlg').onclick=()=>dlg.close();
 }
 function openKeys(){
@@ -1685,7 +1698,7 @@ function poseFor(t,now){
   }
   return q;
 }
-let sceneNeedsDraw=true,lastScenePose=null,lastImuQuat=null,lastViewAz=null,lastViewEl=null,lastLiveStep=null;
+let sceneNeedsDraw=true,lastScenePose=null,lastImuQuat=null,lastViewAz=null,lastViewEl=null,lastLiveStep=null,lastLiveArrow=null;
 function drawScene(t,now){
   if(!R||!NODES.mouth)return;
   const real=inLiveMode(),lyingCalibrationPose=real&&live.step==='pose';
@@ -1695,9 +1708,10 @@ function drawScene(t,now){
   const poseChanged=q!==lastScenePose;
   const imuChanged=imuQuat!==lastImuQuat;
   const liveStepChanged=real&&live.step!==lastLiveStep;
+  const arrowChanged=real&&(live.measure?.key||null)!==lastLiveArrow;
   const movingCamera=Math.abs(c.az-g.az)+Math.abs(c.el-g.el)+Math.abs(c.ty-g.ty)+Math.abs(c.zoom-g.zoom)>.001;
-  if(real&&!poseChanged&&!imuChanged&&!liveStepChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
-  if(real)arrowKey=null;
+  if(real&&!arrowChanged&&!poseChanged&&!imuChanged&&!liveStepChanged&&!sceneNeedsDraw&&!fadeDirty&&!movingCamera&&lastViewAz===view.az&&lastViewEl===view.el)return;
+  if(real){arrowKey=live.step==='pose'&&live.measure?live.measure.key:null;arrowPos=true}
   if(poseChanged)J.forEach(j=>{const n=nodeOf(j.key);if(n)n.pivot.quaternion.setFromAxisAngle(n.axis,q[j.key])});
   setArrow(arrowKey,arrowPos);
   tickFade();
@@ -1737,7 +1751,7 @@ function drawScene(t,now){
   cam.updateMatrixWorld();
   R.render(scene,cam);
   drawLabels();
-  lastScenePose=q;lastViewAz=view.az;lastViewEl=view.el;sceneNeedsDraw=false;
+  lastScenePose=q;lastViewAz=view.az;lastViewEl=view.el;lastLiveArrow=real?live.measure?.key||null:null;sceneNeedsDraw=false;
 }
 // 模拟脚本：把模拟实机的关节或机身按时间移动
 function tickScript(now){

@@ -1,20 +1,42 @@
 import errno
 import io
 import json
+import os
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from service import BUS_MONITOR, BusTelemetry, HostKeyRequired, JOINTS, REMOTE, RobotConnectionError, RobotService, SERVICE_SCRIPT, SudoPasswordRequired, fingerprint
+from service import (BUS_MONITOR, BatchError, BusTelemetry, HostKeyChanged, HostKeyRequired, JOINTS, REMOTE,
+                     RobotConnectionError, RobotdRejected, RobotService, SERVICE_SCRIPT, SudoPasswordRequired,
+                     default_state_dir, fingerprint)
 from server import make_handler
 from http.server import ThreadingHTTPServer
+
+
+# 测试不碰真实用户目录里的指纹和标定备份
+STATE = tempfile.TemporaryDirectory()
+os.environ['HELLO_MICRODUCK_STATE'] = STATE.name
+
+
+def saved(*ids, **extra):
+    rows = [{'id': i, 'name': n, 'calibrated': not ids or i in ids, 'zero_raw': 2048, 'direction': 1,
+             'min_rad': -1.0, 'max_rad': 1.0, **extra} for i, n in JOINTS.items()]
+    return {'calibration': {'joints': rows}}
+
+
+def full_report(position=2050):
+    bus = report()
+    bus['torque_state'] = 'off'
+    bus['last_sample']['servos'] = [{'id': i, 'joint': n, 'position_raw': position} for i, n in JOINTS.items()]
+    return bus
 
 
 def report():
@@ -30,7 +52,10 @@ class CommandTests(unittest.TestCase):
         self.bus = report()
         def rpc(method, params):
             self.calls.append((method, params))
+            if params.get('action') == 'calibration-status':
+                return self.calibration
             return self.bus if method == 'robot.busStatus' else {'saved': True}
+        self.calibration = saved()
         self.service.rpc = rpc
         self.data = {'action': 'capture', 'supported': True, 'id': 20,
                      'angle_deg': 0, 'direction': -1, 'min_deg': -20, 'max_deg': 25}
@@ -45,7 +70,7 @@ class CommandTests(unittest.TestCase):
                           {'angle_deg':float('nan')}, {'min_deg':30}, {'action':'run-shell'}, {'direction':0}]:
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 self.service.command({**self.data, **overrides})
-        self.assertFalse(any(m == 'robot.busCommand' for m, _ in self.calls))
+        self.assertFalse(any(p.get('action') in ('capture', 'move') for _, p in self.calls))
 
     def test_wrong_mode_stale_and_mismatched_sample_refuse_capture(self):
         for mutate in [lambda b:b.update(mode='motion'),
@@ -55,28 +80,43 @@ class CommandTests(unittest.TestCase):
                        lambda b:b['last_sample']['servos'].clear()]:
             self.bus=report(); mutate(self.bus)
             with self.assertRaises(ValueError): self.service.command(self.data)
-        self.assertFalse(any(m == 'robot.busCommand' for m, _ in self.calls))
+        self.assertFalse(any(p.get('action') in ('capture', 'move') for _, p in self.calls))
 
     def test_move_requires_unassembled_and_only_single_joint(self):
         data={'action':'center-one','id':20,'supported':True}
         with self.assertRaises(ValueError): self.service.command(data)
-        self.service.command({**data,'unassembled':True})
+        with self.assertRaisesRegex(ValueError, '已经标定过'):
+            self.service.command({**data, 'unassembled': True})
+        self.assertFalse(any(p.get('action') == 'move' for _, p in self.calls))
+        self.service.command({**data, 'unassembled': True, 'calibrated_ack': 20})
         self.assertEqual(self.calls[-1][1], {'action':'move','id':20,'position':2048,'duration_ms':2000})
+        self.calibration = saved(21)
+        self.service.command({**data, 'unassembled': True})
+        self.assertEqual(self.calls[-1][1]['action'], 'move')
+
+    def test_placeholder_direction_is_refused_until_measured(self):
+        self.calibration = saved(21)
+        with self.assertRaisesRegex(ValueError, '先测方向'):
+            self.service.command(self.data)
+        self.service.command({**self.data, 'direction_measured': True})
+        self.assertEqual(self.calls[-1][1]['action'], 'capture')
 
     def test_relax_bypasses_busy_lock_but_other_commands_do_not(self):
         self.service.command_lock.acquire()
         try:
             with self.assertRaises(RuntimeError): self.service.command(self.data)
-            self.assertEqual(self.service.command({'action':'relax'}), {'saved':True})
-            self.assertEqual(self.calls[-1], ('robot.relax', {}))
+            self.service.client = Mock()
+            self.service._rpc = Mock(return_value={'torque': 'off'})
+            self.assertTrue(self.service.command({'action':'relax'})['confirmed'])
+            self.assertEqual(self.service._rpc.call_args.args[2:], ('robot.relax', {}))
             with self.assertRaises(RuntimeError): self.service.disconnect()
             with self.assertRaises(RuntimeError): self.service.connect({})
         finally:self.service.command_lock.release()
 
     def test_failed_write_is_not_retried(self):
-        self.service.rpc=Mock(side_effect=[report(),TimeoutError('unknown result')])
+        self.service.rpc=Mock(side_effect=[report(),saved(),TimeoutError('unknown result')])
         with self.assertRaises(TimeoutError):self.service.command(self.data)
-        self.assertEqual(self.service.rpc.call_count,2)
+        self.assertEqual(self.service.rpc.call_count,3)
         self.assertFalse(self.service.command_lock.locked())
 
     def test_imu_confirmation_is_explicit(self):
@@ -92,27 +132,36 @@ class RelayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
             path = str(Path(tmp) / 'robotd.sock')
             listener.bind(path)
-            listener.listen(1)
-            listener.settimeout(3)
+            listener.listen(4)
             requests = []
 
-            def robot():
-                with listener.accept()[0] as conn, conn.makefile('rb') as reader:
-                    conn.settimeout(3)
-                    for frame in range(3):
-                        request = json.loads(reader.readline())
-                        requests.append(request)
-                        reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': {'frame': frame}}
+            def serve(conn):
+                # 监控脚本开两条连接（原始流和状态），先后不定，按 method 分别回复。
+                with conn, conn.makefile('rb') as reader:
+                    for line in reader:
+                        request = json.loads(line)
+                        if request['method'] == 'robot.rawSubscribe':
+                            reply = {'jsonrpc': '2.0', 'id': request['id'], 'error': {'message': 'method not found'}}
+                        else:
+                            reply = {'jsonrpc': '2.0', 'id': request['id'], 'result': {'frame': len(requests)}}
+                            requests.append((conn.fileno(), request))
                         conn.sendall((json.dumps(reply) + '\n').encode())
 
-            worker = threading.Thread(target=robot, daemon=True)
-            worker.start()
+            def accept():
+                while True:
+                    try:
+                        conn = listener.accept()[0]
+                    except OSError:
+                        return
+                    threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+            threading.Thread(target=accept, daemon=True).start()
             process = subprocess.run([sys.executable, '-u', '-c', BUS_MONITOR, path], input='\n' * 3,
                                      capture_output=True, text=True, timeout=5)
-            worker.join(3)
             self.assertEqual(process.returncode, 0, process.stderr)
             self.assertEqual([json.loads(line)['result']['frame'] for line in process.stdout.splitlines()], [0, 1, 2])
-            self.assertEqual(requests, [{'jsonrpc': '2.0', 'id': 1, 'method': 'robot.busStatus', 'params': {}}] * 3)
+            self.assertEqual([request['method'] for _, request in requests], ['robot.busStatus'] * 3)
+            self.assertEqual(len({conn for conn, _ in requests}), 1)
 
     def test_status_reuses_ssh_channel_and_reopens_after_a_broken_reply(self):
         client = Mock()
@@ -173,7 +222,7 @@ class RelayTests(unittest.TestCase):
 
     def test_rpc_error_and_wrong_id_cannot_look_successful(self):
         for reply in [{'jsonrpc':'2.0','id':1,'error':{'message':'commissioning required'}},
-                      {'jsonrpc':'2.0','id':2,'result':{}}, {'jsonrpc':'2.0','id':1}]:
+                      {'jsonrpc':'2.0','id':2,'result':{}}, {'jsonrpc':'2.0','id':1}, 'text']:
             client=Mock();stdin=Mock();stdout=Mock();stderr=Mock()
             stdout.read.return_value=json.dumps(reply).encode();stdout.channel.recv_exit_status.return_value=0
             stderr.read.return_value=b'';client.exec_command.return_value=(stdin,stdout,stderr)
@@ -183,31 +232,82 @@ class RelayTests(unittest.TestCase):
 
 
 class HostKeyTests(unittest.TestCase):
-    def test_unknown_key_is_accepted_and_persists_after_login(self):
+    def fixture(self, presented, trusted=None):
+        """模拟 paramiko 的核对顺序：系统记录、自己的记录，都没有才问策略。"""
         import paramiko
-        key=paramiko.RSAKey.generate(1024)
-        client=Mock();host_keys=paramiko.HostKeys()
-        client.get_host_keys.return_value=host_keys
-        def save(path):host_keys.save(path)
-        client.save_host_keys.side_effect=save
-        def connect(host,**kwargs):client.set_missing_host_key_policy.call_args.args[0].missing_host_key(client,host,key)
-        client.connect.side_effect=connect
-        with tempfile.TemporaryDirectory() as tmp, patch('paramiko.SSHClient',return_value=client):
-            path=Path(tmp)/'known_hosts';service=RobotService(path);service._rpc=Mock(return_value=report())
-            service.connect({'target':'radxa@duck.local','password':'secret'})
-            self.assertTrue(path.exists());self.assertIn('duck.local',path.read_text())
-            self.assertNotIn('secret',path.read_text())
-            self.assertTrue(client.connect.call_args.kwargs['password']=='secret')
+        client, own = Mock(), paramiko.HostKeys()
+        client.get_host_keys.return_value = own
+        client.load_host_keys.side_effect = own.load
+
+        def connect(host, **kwargs):
+            known = own.lookup(host)
+            if known is None:
+                client.set_missing_host_key_policy.call_args.args[0].missing_host_key(client, host, presented)
+            elif known[presented.get_name()] != presented:
+                raise paramiko.BadHostKeyException(host, presented, known[presented.get_name()])
+            client.authenticated = kwargs['password']
+        client.connect.side_effect = connect
+        client.authenticated = None
+        return client
+
+    def test_unknown_key_needs_confirmation_before_the_password_is_sent(self):
+        import paramiko
+        key = paramiko.RSAKey.generate(1024)
+        client = self.fixture(key)
+        with tempfile.TemporaryDirectory() as tmp, patch('paramiko.SSHClient', return_value=client):
+            path = Path(tmp) / 'known_hosts'
+            service = RobotService(path)
+            service._rpc = Mock(return_value=report())
+            data = {'target': 'radxa@duck.local', 'password': 'secret'}
+            with self.assertRaises(HostKeyRequired) as raised:
+                service.connect(data)
+            self.assertEqual(raised.exception.fingerprint, fingerprint(key))
+            self.assertIsNone(client.authenticated)
+            self.assertFalse(path.exists())
+            service.connect({**data, 'fingerprint': fingerprint(key)})
+            self.assertEqual(client.authenticated, 'secret')
+            self.assertIn('duck.local', path.read_text())
+            self.assertNotIn('secret', path.read_text())
+
+    def test_changed_key_reports_both_fingerprints_and_can_be_replaced(self):
+        import paramiko
+        old, new = paramiko.RSAKey.generate(1024), paramiko.RSAKey.generate(1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'known_hosts'
+            stored = paramiko.HostKeys()
+            stored.add('duck.local', old.get_name(), old)
+            stored.save(str(path))
+            service = RobotService(path)
+            service._rpc = Mock(return_value=report())
+            data = {'target': 'radxa@duck.local', 'password': 'secret'}
+            with patch('paramiko.SSHClient', return_value=self.fixture(new)), self.assertRaises(HostKeyChanged) as raised:
+                service.connect(data)
+            self.assertEqual((raised.exception.previous, raised.exception.fingerprint), (fingerprint(old), fingerprint(new)))
+            with patch('paramiko.SSHClient', return_value=self.fixture(new)):
+                service.connect({**data, 'fingerprint': fingerprint(new), 'replace_host_key': True})
+            saved_keys = paramiko.HostKeys(str(path)).lookup('duck.local')
+            self.assertEqual(saved_keys[new.get_name()], new)
 
     def test_failed_robotd_probe_does_not_save_new_key(self):
         import paramiko
-        key=paramiko.RSAKey.generate(1024);client=Mock()
-        client.connect.side_effect=lambda host,**kw:client.set_missing_host_key_policy.call_args.args[0].missing_host_key(client,host,key)
-        with tempfile.TemporaryDirectory() as tmp, patch('paramiko.SSHClient',return_value=client):
-            path=Path(tmp)/'known_hosts';service=RobotService(path);service._rpc=Mock(side_effect=RuntimeError('no socket'))
+        key = paramiko.RSAKey.generate(1024)
+        client = self.fixture(key)
+        with tempfile.TemporaryDirectory() as tmp, patch('paramiko.SSHClient', return_value=client):
+            path = Path(tmp) / 'known_hosts'
+            service = RobotService(path)
+            service._rpc = Mock(side_effect=RuntimeError('no socket'))
             with self.assertRaisesRegex(RobotConnectionError, 'SSH 已登录，但读取 robotd 失败'):
-                service.connect({'target':'radxa@duck.local','fingerprint':fingerprint(key)})
-            self.assertFalse(path.exists());self.assertIsNone(service.client);client.close.assert_called()
+                service.connect({'target': 'radxa@duck.local', 'fingerprint': fingerprint(key)})
+            self.assertFalse(path.exists())
+            self.assertIsNone(service.client)
+            client.close.assert_called()
+
+    def test_state_lives_in_the_user_profile_not_the_project(self):
+        with patch.dict(os.environ, {'HELLO_MICRODUCK_STATE': '', 'XDG_CONFIG_HOME': ''}):
+            folder = default_state_dir()
+        self.assertEqual(folder.name, 'hello-microduck')
+        self.assertNotEqual(folder, Path.cwd() / 'hello-microduck')
+        self.assertTrue(folder.is_absolute())
 
 
 class ConnectionErrorTests(unittest.TestCase):
@@ -229,6 +329,7 @@ class ConnectionErrorTests(unittest.TestCase):
         for failure, expected, power_check in cases:
             with self.subTest(expected=expected), patch('paramiko.SSHClient') as factory:
                 client = factory.return_value
+                client.get_host_keys.return_value = paramiko.HostKeys()
                 client.connect.side_effect = failure
                 service = RobotService()
                 service._rpc = Mock()
@@ -307,6 +408,22 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status,502);self.assertIn('firmware method unavailable',json.loads(body)['error'])
         self.service.command.assert_called_once()
 
+    def test_batch_details_timeouts_and_changed_host_keys_reach_the_page(self):
+        self.service.command_batch.side_effect = BatchError('停在第 2 颗', {'written': [20], 'unknown': [21], 'pending': []})
+        status, body, _ = self.request('/api/command-batch', {'x': 1}, self.valid_headers())
+        self.assertEqual((status, json.loads(body)['batch']['written']), (502, [20]))
+        self.service.command.side_effect = TimeoutError()
+        self.assertIn('超时', json.loads(self.request('/api/command', {'x': 1}, self.valid_headers())[1])['error'])
+        self.service.connect.side_effect = HostKeyChanged('SHA256:new', 'SHA256:old')
+        status, body, _ = self.request('/api/connect', {'x': 1}, self.valid_headers())
+        self.assertEqual((status, json.loads(body)['previous_fingerprint']), (409, 'SHA256:old'))
+
+    def test_localhost_redirects_to_the_fixed_address(self):
+        port = self.server.server_port
+        status, _, headers = self.request('/', headers={'Host': 'localhost:%s' % port})
+        self.assertEqual((status, headers['Location']), (302, 'http://127.0.0.1:%s/' % port))
+        self.assertEqual(self.request('/api/session', headers={'Host': 'localhost:%s' % port})[0], 403)
+
     def test_connect_forwards_actionable_error_without_internal_exception_prefix(self):
         self.service.connect.side_effect = RobotConnectionError('连接失败。请检查主板是否通电。')
         status, body, _ = self.request('/api/connect', {'target':'radxa@duck.local'}, self.valid_headers())
@@ -362,7 +479,7 @@ class SwitchModeAndBatchTests(unittest.TestCase):
             result = service.switch_mode({'target': 'commissioning', 'supported': True})
         self.assertTrue(result['switched'])
         self.assertEqual(result['mode'], 'commissioning')
-        self.assertEqual(result['bus']['torque_state'], 'off')
+        self.assertTrue(result['torque_off'])
         cmd = client.exec_command.call_args.args[0]
         self.assertIn(SERVICE_SCRIPT, cmd)
         self.assertIn('disable', cmd)
@@ -421,60 +538,240 @@ class SwitchModeAndBatchTests(unittest.TestCase):
         service = RobotService()
         data = {'action': 'capture', 'supported': True, 'id': 20, 'angle_deg': 0, 'direction': -1, 'min_deg': -20, 'max_deg': 25}
         for extra in [{'torque_off_pending': True}, {'motion': {'action': 'move'}}]:
-            bus = {**report(), **extra}
-            service.rpc = Mock(return_value=bus)
-            with self.assertRaises(ValueError):
+            service.rpc = Mock(return_value={**report(), **extra})
+            with self.assertRaisesRegex(ValueError, '请稍候'):
                 service.command(data)
 
-    def test_command_batch_reports_succeeded_and_failing_ids(self):
-        service = RobotService()
-        service.command = Mock(side_effect=[{'saved': True}, {'saved': True}, ValueError('超出边界')])
-        items = [
-            {'id': 20, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -25, 'max_deg': 30},
-            {'id': 21, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -22, 'max_deg': 22},
-            {'id': 22, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -90, 'max_deg': 90},
-        ]
-        with self.assertRaisesRegex(ValueError, r'第 3/3 颗（ID 22）标定失败：超出边界；此前已写入 2 颗（ID 20,21）'):
-            service.command_batch({'action': 'capture-batch', 'joints': items})
+    def test_switch_to_commissioning_refuses_while_a_policy_is_driving(self):
+        service, client, _ = self._service_with_client()
+        service._rpc = Mock(return_value={'mode': 'motion', 'policy_enabled': True})
+        with self.assertRaisesRegex(ValueError, '先停稳'):
+            service.switch_mode({'target': 'commissioning', 'supported': True})
+        client.exec_command.assert_not_called()
 
-    def test_capture_falls_back_to_recent_telemetry_when_bus_status_is_configuring_bus(self):
-        service = RobotService()
-        telemetry = Mock()
-        telemetry.read.return_value = {
-            'mode': 'commissioning', 'updated_at_us': 1000000,
-            'last_sample': {'at_us': 950000, 'servos': [
-                {'id': 10, 'joint': JOINTS[10], 'position_raw': 2270},
-                {'id': 11, 'joint': JOINTS[11], 'position_raw': 2330},
-            ]},
-        }
-        telemetry.recent_bus.return_value = None
-        service.telemetry = telemetry
-        calls = []
+    def test_switch_reports_when_torque_off_was_not_confirmed(self):
+        service, client, _ = self._service_with_client()
+        client.exec_command.return_value = self._mock_exec('ok')
+        service._rpc = Mock(side_effect=[{'mode': 'motion'}] + [{'mode': 'commissioning', 'phase': 'waiting_for_bus'}] * 9)
+        with patch('service.time.sleep'):
+            self.assertFalse(service.switch_mode({'target': 'commissioning', 'supported': True})['torque_off'])
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.service = RobotService(state_dir=self.tmp.name)
+        self.service.target = 'radxa@duck'
+        self.written, self.fail, self.after = [], {}, lambda ident: None
+        self.calibration, self.bus = saved(), full_report()
+
         def rpc(method, params):
-            calls.append((method, params))
             if method == 'robot.busStatus':
-                return {'build': '1fa843-feetech-ft6-control.102', 'mode': 'commissioning', 'phase': 'configuring_bus', 'port': '/dev/ttyS2'}
+                return self.bus
+            if params['action'] == 'calibration-status':
+                return json.loads(json.dumps(self.calibration))
+            if params['id'] in self.fail:
+                raise self.fail[params['id']]
+            self.written.append(params['id'])
+            self.apply(params)
+            self.after(params['id'])
             return {'saved': True}
-        service.rpc = rpc
-        items = [
-            {'id': 10, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -30, 'max_deg': 25},
-            {'id': 11, 'supported': True, 'angle_deg': 0, 'direction': -1, 'min_deg': -22, 'max_deg': 22},
-        ]
-        result = service.command_batch({'action': 'capture-batch', 'joints': items})
-        self.assertTrue(result['saved'])
-        self.assertEqual(result['count'], 2)
-        self.assertEqual(telemetry.read.call_count, 2)
-        capture_ids = [p['id'] for m, p in calls if m == 'robot.busCommand' and p.get('action') == 'capture']
-        self.assertEqual(capture_ids, [10, 11])
+        self.service.rpc = rpc
 
-    def test_relax_uses_bus_command_in_commissioning_mode(self):
+    def apply(self, params):
+        """和固件 capture 相同的零位算法。"""
+        row = next(r for r in self.calibration['calibration']['joints'] if r['id'] == params['id'])
+        raw = next(r for r in self.bus['last_sample']['servos'] if r['id'] == params['id'])['position_raw']
+        row.update(calibrated=True, direction=params['direction'],
+                   zero_raw=round(raw - params['direction'] * params['angle_deg'] / 360 * 4096),
+                   min_rad=params['min_deg'] * 3.141592653589793 / 180, max_rad=params['max_deg'] * 3.141592653589793 / 180)
+
+    def batch(self, ids=(20, 21, 22, 23), **extra):
+        return self.service.command_batch({'action': 'capture-batch', 'supported': True, 'joints': [
+            {'id': i, 'angle_deg': 0, 'direction': 1, 'min_deg': -20, 'max_deg': 20, **extra} for i in ids]})
+
+    def test_failure_lists_written_unknown_and_pending_ids(self):
+        for error, unknown, pending in [(TimeoutError(), [22], [23]), (RobotdRejected('越界'), [], [22, 23])]:
+            with self.subTest(error=error):
+                self.written.clear()
+                self.fail = {22: error}
+                with self.assertRaises(BatchError) as raised:
+                    self.batch()
+                self.assertEqual(raised.exception.detail, {'written': [20, 21], 'unknown': unknown, 'pending': pending})
+                self.assertIn('已写入：20、21', str(raised.exception))
+        self.assertFalse(self.service.command_lock.locked())
+
+    def test_nothing_is_written_when_any_joint_fails_the_precheck(self):
+        self.bus['last_sample']['servos'][3]['position_raw'] = -5
+        with self.assertRaisesRegex(ValueError, '整组都没有写入'):
+            self.batch()
+        self.calibration = saved(20)
+        with self.assertRaisesRegex(ValueError, '先测方向'):
+            self.batch(ids=(20, 21))
+        self.assertEqual(self.written, [])
+
+    def test_relax_stops_the_batch_and_other_operations_cannot_cut_in(self):
+        self.service.client = Mock()
+        self.service._rpc = Mock(return_value={'torque': 'off'})
+        blocked = []
+
+        def after(ident):
+            for call in (self.service.disconnect, lambda: self.service.switch_mode({'target': 'motion', 'supported': True})):
+                with self.assertRaises(RuntimeError):
+                    call()
+                blocked.append(ident)
+            if ident == 21:
+                self.service.command({'action': 'relax'})
+        self.after = after
+        with self.assertRaisesRegex(BatchError, '已按「停止并卸力」'):
+            self.batch()
+        self.assertEqual(self.written, [20, 21])
+        self.assertEqual(blocked, [20, 20, 21, 21])
+
+    def test_backup_is_taken_once_per_batch_and_restores_exact_values(self):
+        before = json.loads(json.dumps(self.calibration))
+        name = self.batch()['backup']
+        listed = self.service.backups()['backups']
+        self.assertEqual([(item['name'], item['calibrated']) for item in listed], [(name, 15)])
+        self.assertNotEqual(self.calibration, before)
+        for row in self.bus['last_sample']['servos']:
+            row['position_raw'] = 2100
+        result = self.service.restore({'name': name, 'supported': True})
+        self.assertEqual(result['restored'], 4)
+        for row, old in zip(self.calibration['calibration']['joints'], before['calibration']['joints']):
+            self.assertEqual((row['zero_raw'], row['direction']), (old['zero_raw'], old['direction']))
+            self.assertAlmostEqual(row['min_rad'], old['min_rad'])
+        self.assertEqual(self.service.restore({'name': name, 'supported': True})['restored'], 0)
+
+    def test_restore_rejects_other_robots_paths_and_out_of_range_positions(self):
+        name = self.batch()['backup']
+        for bad in ['../x.json', '/etc/passwd', None, 'radxa_other--1.json', 'radxa_duck--missing.json']:
+            with self.assertRaises(ValueError):
+                self.service.restore({'name': bad, 'supported': True})
+        for row in self.bus['last_sample']['servos']:
+            row['position_raw'] = 4000
+        self.written.clear()
+        with self.assertRaisesRegex(BatchError, '掰回零位附近'):
+            self.service.restore({'name': name, 'supported': True})
+        self.assertEqual(self.written, [])
+
+    def test_capture_uses_live_telemetry_when_bus_status_is_stuck_in_configuring_bus(self):
+        live = self.bus
+        self.bus = {'build': '1fa843-feetech-ft6-control.102', 'mode': 'commissioning', 'phase': 'configuring_bus'}
+        self.service.telemetry = Mock()
+        self.service.telemetry.read.return_value = live
+        self.apply = lambda params: None
+        self.assertEqual(self.batch(ids=(10, 11))['count'], 2)
+        self.assertEqual(self.written, [10, 11])
+
+    def test_no_write_when_the_backup_cannot_be_saved(self):
+        self.service.backup_dir = Path(self.tmp.name) / 'file'
+        self.service.backup_dir.write_text('占位')
+        with self.assertRaisesRegex(ValueError, '没有写入'):
+            self.batch()
+        self.assertEqual(self.written, [])
+
+
+class RelaxTests(unittest.TestCase):
+    MOTION_ON = {'mode': 'motion', 'native': {'torque_state_confirmed': True}}
+    MOTION_OFF = {'mode': 'motion', 'native': {'torque_state_confirmed': False}}
+
+    def service_with(self, rpc, login=True):
         service = RobotService()
-        telemetry = Mock()
-        telemetry.recent_bus.return_value = {'mode': 'commissioning', 'torque_state': 'on'}
-        service.telemetry = telemetry
-        service.rpc = Mock(return_value={'torque': 'off'})
-        self.assertEqual(service.command({'action': 'relax'}), {'torque': 'off'})
-        service.rpc.assert_called_once_with('robot.busCommand', {'action': 'relax'})
+        service.client = Mock()
+        if login:
+            service._login = {'target': 'radxa@duck', 'password': 'x'}
+        service._rpc = rpc
+        return service
+
+    def test_accepted_is_not_confirmation(self):
+        states = [self.MOTION_ON, self.MOTION_ON, self.MOTION_OFF]
+        service = self.service_with(lambda c, p, method, params, timeout=0:
+                                    {'accepted': True} if method == 'robot.relax' else states.pop(0))
+        with patch('service.time.sleep'):
+            self.assertTrue(service.relax()['confirmed'])
+        self.assertEqual(states, [])
+        stuck = self.service_with(lambda c, p, method, params, timeout=0:
+                                  {'accepted': True} if method == 'robot.relax' else self.MOTION_ON)
+        with patch('service.RELAX_CONFIRM', 0.05), patch('service.time.sleep'):
+            self.assertEqual(stuck.relax(), {'requested': True, 'confirmed': False, 'torque': 'unknown'})
+
+    def test_commissioning_uses_the_bus_command_first(self):
+        service = self.service_with(Mock(return_value={'torque': 'off'}))
+        service.telemetry = BusTelemetry(service.client, '/x')
+        service.telemetry.last = ({'mode': 'commissioning'}, time.monotonic())
+        self.assertTrue(service.relax()['confirmed'])
+        self.assertEqual(service._rpc.call_args.args[2:], ('robot.busCommand', {'action': 'relax'}))
+        service._rpc.assert_called_once()
+
+    def test_relax_does_not_wait_for_stalled_feedback_and_keeps_the_session(self):
+        release, sent = threading.Event(), []
+        service = self.service_with(None)
+        telemetry = service.telemetry = BusTelemetry(service.client, '/x')
+        telemetry.stdin, telemetry.stdout = Mock(), Mock()
+
+        def stall(_):
+            release.wait(3)
+            raise TimeoutError()
+        telemetry.stdout.readline.side_effect = stall
+        errors = []
+
+        def rpc(client, path, method, params, timeout=0):
+            sent.append(method)
+            release.set()  # 反馈此刻超时，状态轮询会想断开连接
+            poll.join(2)
+            return {'torque': 'off'}
+        service._rpc = rpc
+
+        def status():
+            try:
+                service.status()
+            except RuntimeError as error:
+                errors.append(str(error))
+        poll = threading.Thread(target=status)
+        poll.start()
+        time.sleep(0.05)
+        started = time.monotonic()
+        self.assertTrue(service.relax()['confirmed'])
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(sent, ['robot.relax'])
+        self.assertIsNotNone(service.client)
+        self.assertIn('正在卸力', errors[0])
+
+    def test_lost_connection_is_reopened_and_relax_is_sent_again(self):
+        sent, fresh = [], Mock()
+
+        def rpc(client, path, method, params, timeout=0):
+            sent.append(client)
+            if client is not fresh:
+                raise TimeoutError()
+            return {'torque': 'off'}
+        service = self.service_with(rpc)
+        service._open = Mock(return_value=(fresh, []))
+        with patch('service.time.sleep'):
+            self.assertTrue(service.relax()['confirmed'])
+        self.assertEqual(sent[-1], fresh)
+        fresh.close.assert_called_once()
+        # 状态轮询已经断开后，仍能用内存里的登录信息补发
+        service.client = None
+        self.assertTrue(service.relax()['confirmed'])
+
+    def test_failure_is_reported_when_no_receipt_arrives(self):
+        service = self.service_with(Mock(side_effect=RobotdRejected('torque-off not confirmed')))
+        with patch('service.time.sleep'), self.assertRaisesRegex(RuntimeError, '可能仍在上力'):
+            service.relax()
+        self.assertEqual(service._relaxing, 0)
+        with self.assertRaisesRegex(RuntimeError, '没有发出'):
+            RobotService().relax()
+
+    def test_explicit_disconnect_forgets_the_login(self):
+        service = self.service_with(None)
+        service.disconnect()
+        self.assertEqual(service.status(), {'connected': False})
+        with self.assertRaises(ValueError):
+            service.reconnect()
 
 
-if __name__=='__main__':unittest.main()
+if __name__ == '__main__':
+    unittest.main()
