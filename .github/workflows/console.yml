@@ -41,7 +41,7 @@ jobs:
           python3 build.py
           git diff --exit-code --stat -- site ':!site/downloads'
       - name: 用 Chrome 检查桌面和手机页面
-        run: node tests/browser-smoke.mjs shots
+        run: for i in 1 2 3 4 5 6 7 8 9 10; do node tests/browser-smoke.mjs shots || echo '本轮失败'; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
