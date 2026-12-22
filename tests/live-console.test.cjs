@@ -644,3 +644,16 @@ test('D8: 掉线保留草稿并自动重连，换机器人才清空', async () =
   run(`liveAccept({connected: true, target: 'radxa@other', bus: {}})`);
   assert.equal(run('live.drafts.size + live.directions.size'), 0);
 });
+
+test('断开后才到的旧状态不会让页面又变回已连接', async () => {
+  const {run} = robot({status: commissioning, respond: {disconnect: () => ({connected: false})}});
+  await run('liveStart()');
+  // 卸力收尾的读取和断开同时进行：读取先发出，结果后到
+  run(`globalThis.realApi = liveApi; globalThis.release = null;
+    liveApi = (path, body) => path === 'status' ? new Promise(resolve => { release = () => realApi(path, body).then(resolve); }) : realApi(path, body)`);
+  const done = run('live.pendingRead = null; globalThis.off = liveDisconnect(); globalThis.late = liveRefresh(); off');
+  assert.equal(await done, true);
+  run('release()');
+  await run('late');
+  assert.equal(run('liveConnected()'), false);
+});

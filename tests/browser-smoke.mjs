@@ -116,7 +116,10 @@ async function run(name, width, height, port, debugPort) {
   await until(async () => {
     if (await js('dlg.open')) await click('#confirmLive');
     return js('!live.mode');
-  }, '进入演示');
+  }, '进入演示').catch(async error => {
+    error.message += ' ' + await js(`JSON.stringify({open: dlg.open, dialog: dlg.textContent.slice(0, 80), busy: live.busy, relaxing: live.relaxing, connected: liveConnected(), error: live.error, notice: live.notice, feedback: live.feedbackError, y: scrollY})`);
+    throw error;
+  });
   assert.equal(await js('liveConnected()'), false);
   assert.equal(await js(`document.getElementById('live-relax').hidden`), true);
   await shot('9-demo');

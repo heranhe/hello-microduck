@@ -29,7 +29,7 @@ const live = {
   socket: liveReadStore(STORAGE_KEYS.socket) || '/run/robotd.sock',
   remember: liveSavedRemember(),
   token: '', report: null, receivedAt: -Infinity,
-  busy: false, relaxing: 0, relaxState: null, switchingTo: null, pendingRead: null,
+  epoch: 0, busy: false, relaxing: 0, relaxState: null, switchingTo: null, pendingRead: null,
   starting: false, sessionFailed: false, drafts: new Map(), robot: null,
   directions: new Map(), measure: null, stamp: null, stampAt: -Infinity,
   canReconnect: false, reconnecting: false, reconnectTries: 0, reconnectDue: Infinity, resumeStep: null,
@@ -403,12 +403,17 @@ function liveRefresh() {
   const prevTorqueOff = liveTorqueOff();
   const prevReady = liveMotorReady();
   const requestedAt = performance.now();
+  const epoch = live.epoch;
   live.pendingRead = (async () => {
     try {
-      liveAccept(await liveApi('status', {}), requestedAt);
+      const report = await liveApi('status', {});
+      // 等待期间断开过或换了连接，这份旧状态不能让页面又变回“已连接”。
+      if (epoch !== live.epoch) return;
+      liveAccept(report, requestedAt);
       live.feedbackError = '';
       live.readDue = 0;
     } catch (error) {
+      if (epoch !== live.epoch) return;
       live.receivedAt = -Infinity;
       live.feedbackError = error.name === 'TimeoutError' ? '状态读取超时，正在重试…' : error.message;
       live.readDue = performance.now() + 1000;
@@ -499,6 +504,7 @@ async function liveConnectRequest(request, {remember = live.remember, form = nul
   try {
     await live.pendingRead;
     const report = await liveApi('connect', request);
+    live.epoch++;
     liveAccept(report, -Infinity);
     live.notice = report.warning || '';
     liveWriteStore(STORAGE_KEYS.remember, remember ? '1' : '0');
@@ -541,7 +547,9 @@ async function liveReconnect() {
   liveUpdate();
   try {
     await live.pendingRead;
-    liveAccept(await liveApi('reconnect', {}), -Infinity);
+    const report = await liveApi('reconnect', {});
+    live.epoch++;
+    liveAccept(report, -Infinity);
     live.notice = '已重新连接。';
     liveEnter(live.resumeStep && live.resumeStep !== 'connect' ? live.resumeStep : 'check');
   } catch (error) {
@@ -1192,7 +1200,9 @@ async function liveDisconnect() {
   try {
     await Promise.all([live.pendingRead, live.pendingCalibration]);
     liveWriteStore(STORAGE_KEYS.autologin, '0');
-    liveAccept(await liveApi('disconnect', {}));
+    const report = await liveApi('disconnect', {});
+    live.epoch++;
+    liveAccept(report);
     live.reconnectDue = Infinity;
     live.canReconnect = false;
     live.relaxState = null;
