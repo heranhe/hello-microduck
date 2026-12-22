@@ -59,6 +59,13 @@ async function run(name, width, height, port, debugPort) {
     const box = await js(`(() => { const r = document.getElementById('live-relax').getBoundingClientRect(); return {overflow: document.documentElement.scrollWidth - innerWidth, top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: innerWidth, h: innerHeight}; })()`);
     assert.ok(box.overflow <= 0, `${name}/${label}: 横向溢出 ${box.overflow}px`);
     assert.ok(box.bottom > box.top && box.top >= 0 && box.bottom <= box.h && box.left >= 0 && box.right <= box.w, `${name}/${label}: 卸力按钮不在屏幕内`);
+    // 桌面上急停条不能压到右侧面板；两种宽度下，面板滚到底最后一个按钮都要点得到
+    const clear = await js(`(() => { const bar = document.getElementById('estop-bar').getBoundingClientRect(), panel = document.getElementById('panel');
+      const last = [...panel.querySelectorAll('button:not([hidden])')].filter(b => b.offsetParent).at(-1); last.scrollIntoView({block: 'end'});
+      if (innerWidth < 821) scrollTo(0, document.documentElement.scrollHeight);
+      const r = last.getBoundingClientRect(), side = innerWidth < 821 || bar.right <= panel.getBoundingClientRect().left;
+      const hit = last.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); scrollTo(0, 0); panel.scrollTop = 0; return {side, hit, last: last.textContent}; })()`);
+    assert.ok(clear.side && clear.hit, `${name}/${label}: 急停条挡住了面板 ${JSON.stringify(clear)}`);
     await shot(label);
   };
 
@@ -105,7 +112,11 @@ async function run(name, width, height, port, debugPort) {
   await send('Input.dispatchKeyEvent', {type: 'keyDown', modifiers: 1, code: 'KeyX', key: 'x', windowsVirtualKeyCode: 88});
   await until(() => js(`live.relaxState?.kind === 'ok'`), 'Alt+X 得到确认');
   await click('#mode-toggle');
-  await until(() => js('!live.mode'), '进入演示');
+  // 慢机器上反馈可能刚好过期，这时会先问一次再断开，两种都算正常
+  await until(async () => {
+    if (await js('dlg.open')) await click('#confirmLive');
+    return js('!live.mode');
+  }, '进入演示');
   assert.equal(await js('liveConnected()'), false);
   assert.equal(await js(`document.getElementById('live-relax').hidden`), true);
   await shot('9-demo');
