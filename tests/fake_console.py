@@ -19,7 +19,7 @@ class FakeRobot:
         self.on = False
         self.mode = 'motion'
         self.torque = True
-        self.moved = 0.0
+        self.moved = 0
         self.rows = [{'id': i, 'name': n, 'zero_raw': 2048, 'direction': 1, 'calibrated': i != 23,
                       'min_rad': -1.2 if i != 23 else None, 'max_rad': 1.2 if i != 23 else None}
                      for i, n in JOINTS.items()]
@@ -35,7 +35,7 @@ class FakeRobot:
         return {'mode': 'commissioning', 'phase': 'ready', 'torque_state': 'single_joint_enabled' if self.torque else 'off',
                 'updated_at_us': now, 'last_sample': {'at_us': now - 20000, 'imu': {
                     'ready': True, 'valid': True, 'gravity': [0, 0, -1]}, 'servos': [
-                    {'id': i, 'joint': n, 'position_raw': 2048 - int(self.moved) if i == 23 else 2048,
+                    {'id': i, 'joint': n, 'position_raw': (2048 - self.moved) % 4096 if i == 23 else 2048,
                      'voltage_v': 7.4, 'temperature_c': 31} for i, n in JOINTS.items()]}}
 
     def connect(self, data):
@@ -50,7 +50,8 @@ class FakeRobot:
     def _tick(self):
         with self.lock:
             if self.mode == 'commissioning':
-                self.moved = min(self.moved + 12, 400)
+                # 一直往同一方向转并按单圈回绕；若到头就停，慢机器上开始测方向时已经转完了
+                self.moved += 12
             return self.bus()
 
     def disconnect(self):
