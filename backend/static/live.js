@@ -600,6 +600,8 @@ async function liveRelax() {
   live.relaxing--;
   // 连按时只显示最后一次的结果。
   if (live.relaxState === mine) live.relaxState = next;
+  // 立刻解锁其他按钮，不等后面的回读
+  liveUpdate();
   liveRelaxUpdate();
   if (liveConnected()) {
     await live.pendingRead;

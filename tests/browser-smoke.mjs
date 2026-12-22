@@ -51,7 +51,8 @@ async function run(name, width, height, port, debugPort) {
   // 真实鼠标点击：被别的元素挡住就会失败
   const click = async selector => {
     const point = await js(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.scrollIntoView({block: 'center'}); const r = e.getBoundingClientRect();
-      const x = r.x + r.width / 2, y = r.y + r.height / 2, top = document.elementFromPoint(x, y); return {x, y, hit: e.contains(top), top: top?.outerHTML.slice(0, 120)}; })()`);
+      const x = r.x + r.width / 2, y = r.y + r.height / 2, top = document.elementFromPoint(x, y); return {x, y, disabled: e.disabled === true, hit: e.contains(top), top: top?.outerHTML.slice(0, 120)}; })()`);
+    assert.ok(!point.disabled, `${name}: ${selector} 还是禁用状态`);
     assert.ok(point.hit, `${name}: ${selector} 被挡住：${point.top}`);
     for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', {type, x: point.x, y: point.y, button: 'left', clickCount: 1});
   };
