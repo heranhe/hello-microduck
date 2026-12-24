@@ -1,0 +1,171 @@
+<section class="home-hero">
+  <div class="home-hero-copy">
+    <p class="home-badge">MOBILE APP · FLUTTER 原生（iOS / Android）</p>
+    <h1>MicroDuck 手机 App</h1>
+    <p class="lead">纯 Flutter / Dart 原生实现（无 WebView），源码已统一维护在本仓库 <code>mobile/</code> 目录。直接兼容飞特固件自带的蓝牙、WebRTC 与 SSH 通道，<strong>机器人端不需要额外部署任何服务</strong>。</p>
+    <div class="home-actions">
+      <a class="btn main" href="#install">AI 一键安装 / 手动安装 ↓</a>
+      <a class="btn" href="https://github.com/heranhe/hello-microduck/tree/main/mobile" target="_blank" rel="noopener">查看 mobile/ 源码 ↗</a>
+      <a class="btn ghost" href="../console/">电脑调试中控台 →</a>
+    </div>
+    <ul class="home-checks">
+      <li>支持 iPhone &amp; Android</li>
+      <li>20 Hz 3D 实时同步 + 摇杆</li>
+      <li>机器人端零额外后台</li>
+    </ul>
+  </div>
+  <div class="home-hero-stage">
+    <figure class="home-hero-frame">
+      <div class="app-hero-media">
+        <div class="phone-shot">
+          <img src="../assets/img/mobile-app-splash.webp" width="640" height="1147" loading="eager" decoding="async" alt="MicroDuck 手机 App 启动页插画">
+        </div>
+        <div class="phone-shot">
+          <img src="../assets/img/mobile-app-joints.webp" width="640" height="1391" loading="eager" decoding="async" alt="MicroDuck 手机 App 关节分组调试页面">
+        </div>
+      </div>
+      <figcaption class="home-hero-caption">
+        <span>MicroDuck Flutter App · 图标与真机界面</span>
+        <span class="hero-status"><i></i>已并入 hello-microduck</span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="home-section" id="install">
+  <div class="section-head">
+    <h2>安装到手机</h2>
+    <p>推荐直接复制提示词交给 AI 编程工具自动完成构建与真机安装；也提供完整手动安装命令</p>
+  </div>
+
+  <div class="note warn">
+    <b>iPhone 真机必看：日常使用必须安装 Release 包</b>
+    <p>直接运行 <code>flutter run</code> 或 Xcode 默认 ▶ 安装的是 Debug 包，断开 Mac 后从桌面打开会提示无法启动。请务必使用仓库内置脚本 <code>mobile/scripts/install-ios-release.sh</code> 构建并安装 Release 包。</p>
+  </div>
+
+  <div class="install-box" data-tabs>
+    <div class="tab-bar" role="tablist" aria-label="手机 App 安装方式">
+      <button type="button" class="tab-btn is-active orange" role="tab" aria-selected="true" data-tab="ai-ios">AI 安装 iPhone（推荐）</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="ai-android">AI 安装 Android</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="manual">手动点击 / 命令行安装</button>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="ai-ios" role="tabpanel">
+      <div class="prompt-head">
+        <b>在 macOS 上发给 Claude Code / Codex / Antigravity / Cursor（已用数据线连接 iPhone）：</b>
+        <button type="button" class="copy-btn" data-copy-target="prompt-app-ios-page">复制 iOS AI 安装提示词</button>
+      </div>
+      <pre class="prompt-code" id="prompt-app-ios-page">请帮我把 MicroDuck 手机 App 编译成 iOS Release 包并安装到我的 iPhone：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若本地已有目录，请先更新到最新 main），进入 mobile/ 目录。
+2. 先阅读 mobile/README.md 和 mobile/docs/iOS真机部署注意事项.md。切记：不要用 flutter run 或 flutter install，必须使用 scripts/install-ios-release.sh 覆盖安装 AOT Release 包（保留数据且断开电脑可独立启动）。
+3. 检查 Flutter、Xcode 与签名配置：若缺少 mobile/ios/Flutter/Signing.xcconfig，请参照 Signing.xcconfig.example 引导我填写本机 Apple Team ID（严禁把 Signing.xcconfig 或个人 UDID 提交到 Git）。
+4. 运行 xcrun devicectl list devices 找到我已连接的实体 iPhone（physical + connected）的 UDID，若未识别则提醒我解锁手机、点信任电脑并开启“开发者模式”。
+5. 执行 bash scripts/install-ios-release.sh &lt;设备UDID&gt; 完成构建与安装（若 Flutter 不在 PATH，自动查找并传入 FLUTTER_BIN）。安装成功后提醒我断开 Mac 从手机桌面重新打开验证。</pre>
+      <p class="ai-hint">脚本会自动把源码拷贝到 <code>/private/tmp</code> 构建以避开 iCloud / Documents 签名冲突，并在 <code>build/releases/MicroDuck-iOS-Release.zip</code> 留存备份。</p>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="ai-android" role="tabpanel" hidden>
+      <div class="prompt-head">
+        <b>发给 Windows / macOS / Linux 上的 AI 助手：</b>
+        <button type="button" class="copy-btn" data-copy-target="prompt-app-android-page">复制 Android AI 安装提示词</button>
+      </div>
+      <pre class="prompt-code" id="prompt-app-android-page">请帮我把 MicroDuck 手机 App 编译成 Android Release APK 并安装到手机：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若本地已有目录，请先更新到最新 main），进入 mobile/ 目录。
+2. 检查本机 Flutter、Java 和 Android SDK 环境（flutter doctor），如缺少组件请指导或帮我配置。
+3. 运行 flutter pub get 和 flutter build apk --release，生成 app-release.apk 并把输出路径告诉我。
+4. 如果我已通过 USB 连接开启 USB 调试的安卓手机（adb devices 可见），请直接帮我 adb install -r 安装并验证可正常打开。</pre>
+      <p class="ai-hint">编译产物默认位于 <code>mobile/build/app/outputs/flutter-apk/app-release.apk</code>，也可直接传到手机点击安装。</p>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="manual" role="tabpanel" hidden>
+      <div class="install-actions">
+        <a class="btn main" href="https://github.com/heranhe/hello-microduck/archive/refs/heads/main.zip">直接下载仓库源码 (.zip) ↧</a>
+        <a class="btn" href="https://github.com/heranhe/hello-microduck/tree/main/mobile" target="_blank" rel="noopener">浏览 mobile/ 目录 ↗</a>
+        <a class="btn ghost" href="https://github.com/heranhe/hello-microduck/blob/main/mobile/docs/iOS%E7%9C%9F%E6%9C%BA%E9%83%A8%E7%BD%B2%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9.md" target="_blank" rel="noopener">阅读 iOS 真机部署注意事项 ↗</a>
+      </div>
+      <h3>iPhone（macOS + Xcode + Flutter）</h3>
+      <pre><code>git clone https://github.com/heranhe/hello-microduck.git
+cd hello-microduck/mobile
+# 1. 参考 ios/Flutter/Signing.xcconfig.example 配置本机签名（不提交 Git）
+# 2. 查看已连接 iPhone 的 UDID：
+xcrun devicectl list devices
+# 3. 构建并覆盖安装 Release 包（不要用 flutter run / flutter install）：
+bash scripts/install-ios-release.sh &lt;设备UDID&gt;</code></pre>
+      <h3>Android（Flutter + Android SDK）</h3>
+      <pre><code>git clone https://github.com/heranhe/hello-microduck.git
+cd hello-microduck/mobile
+flutter pub get
+flutter build apk --release
+# 产物：build/app/outputs/flutter-apk/app-release.apk</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>App 页面与核心能力</h2>
+    <p>所有界面、3D 渲染与通信均由 Flutter / Dart 原生实现，针对小屏手机单手操作专门排版</p>
+  </div>
+  <div class="feature-grid">
+    <div class="feature-card">
+      <span class="f-tag">控制页</span>
+      <b>3D 实时同步 + 摇杆 + 动作表</b>
+      <p>实时显示电量、主控温度与 20 Hz 3D 关节姿态；中间按钮等同手柄 Start（卸力 → 站起 → 行走 → 停止）；动作条直读机器人技能表（含自训 <code>.onnx</code>），支持长按排序与行走/轮滑两段切换。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">标定页</span>
+      <b>仰躺 3D 参考 + 分组调零</b>
+      <p>点击「标定」先安全卸力再切入标定模式，支持实时/零位参考切换，右腿 / 头部 / 左腿分组高亮、点模型精准选中与设为零位，完成后一键切回运动模式。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">传感器 &amp; 图传</span>
+      <b>IMU 水平仪 + ToF 雷达 + WebRTC 视频</b>
+      <p>实时查看 IMU 水平仪与 8×8 ToF 距离矩阵；摄像头小窗支持放大查看局域网 WebRTC 实时视频，每台机器人的旋转角度独立记忆。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">快速连接</span>
+      <b>蓝牙配网 + 手机热点直连</b>
+      <p>扫描附近 MicroDuck 完成蓝牙配对，可直接在 App 内给机器人配置 Wi-Fi 或连手机热点；局域网可达时自动解锁 WebRTC 全部功能。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">R3 V360 增强</span>
+      <b>自主探索、激光追光与 M4 诊断</b>
+      <p>连上 V360 固件后解锁自由探索与激光追踪，实时显示相机帧与光点定位；支持 M4 传感器面板（D1–D7 状态、补光灯 <code>robot.flashlight</code>、头部六轴 IMU）。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">纯原生光栅 3D</span>
+      <b>零 WebView，本地离线渲染</b>
+      <p>用纯 Dart 深度缓冲光栅化渲染 15 自由度正运动学模型，点选按像素精确命中，离线也能流畅预览。</p>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>三通道直连固件（免额外部署）</h2>
+    <p>兼容飞特固件自带服务，装好手机 App 就能连</p>
+  </div>
+  <div class="tw">
+    <table>
+      <thead><tr><th>通信通道</th><th>机器人固件服务</th><th>承担功能</th></tr></thead>
+      <tbody>
+        <tr><td><b>蓝牙 BLE</b></td><td><code>btd</code></td><td>发现、配对、配网（含手机热点）、状态/电量、站起/策略、动作触发</td></tr>
+        <tr><td><b>WebRTC</b></td><td><code>mediad</code>（<code>ws://IP:8443</code>，局域网免外网）</td><td>摇杆控制、20 Hz 3D 实时同步、ToF 雷达、叫声、卸力、关机、实时视频</td></tr>
+        <tr><td><b>SSH</b></td><td><code>robotd</code> socket + <code>service.sh</code></td><td>舵机标定（<code>busStatus</code> / <code>busCommand</code>）、标定/运动模式切换、行走/轮滑切换</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="home-repo">
+    <span class="tag">配合电脑端使用</span>
+    <h2>第一次装机标定？建议先用电脑调试中控台</h2>
+    <p>大屏看 15 颗舵机全览、做单圈边界预检和备份恢复更直观，标定完成后日常玩机直接换手机 App。</p>
+    <div class="home-actions">
+      <a class="btn main" href="../console/">查看电脑调试中控台 →</a>
+      <a class="btn" href="../feetech/">查看五步装机教程</a>
+      <a class="btn ghost" href="../">回到首页</a>
+    </div>
+  </div>
+</section>

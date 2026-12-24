@@ -6,10 +6,11 @@ const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const page=readFileSync(join(__dirname,'../tool/calibration.html'),'utf8');
 const inline=[...page.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].at(-1)[1];
-const source=inline.slice(0,inline.lastIndexOf('\nrender();\nrequestAnimationFrame(frame);'));
+const end=inline.search(/\r?\nrender\(\);\r?\nrequestAnimationFrame\(frame\);/);
+const source=end>=0?inline.slice(0,end):inline;
 function setup(){
   const elements=new Map();
-  const el=id=>{if(!elements.has(id))elements.set(id,{checked:false,textContent:'',className:'',style:{},replaceChildren(){},close(){},showModal(){},querySelector(){return null}});return elements.get(id)};
+  const el=id=>{if(!elements.has(id))elements.set(id,{checked:false,textContent:'',className:'',style:{},replaceChildren(){},close(){},showModal(){},removeAttribute(){},setAttribute(){},querySelector(){return null}});return elements.get(id)};
   const context=vm.createContext({console,DOMParser:class{parseFromString(){return{body:{childNodes:[]}}}},Math:Object.assign(Object.create(Math),{random:()=>.5}),performance:{now:()=>10000},setTimeout:()=>0,clearTimeout(){},setInterval:()=>0,clearInterval(){},matchMedia:()=>({matches:true}),document:{getElementById:el,addEventListener(){},querySelectorAll:()=>[]},window:{addEventListener(){}},requestAnimationFrame(){}});
   vm.runInContext(source,context);
   const run=code=>vm.runInContext(code,context);

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>调试中控台 · hello-microduck</title>
+<meta name="description" content="手把手做一只 MicroDuck：材料、接线、写系统、标定，一步一步来。非官方教程。">
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/guide.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="site-identity">
+    <a class="brand" href="../">hello-microduck</a>
+    <a class="creator-link" href="https://www.xiaohongshu.com/user/profile/56587f61b8ce1a583ad11678" target="_blank" rel="noopener" aria-label="我的小红书主页（新窗口打开）">我的小红书 ↗</a>
+  </div>
+  <nav class="topnav" aria-label="网站导航">
+    <a href="../feetech/">飞特方案</a>
+    <a href="../console/">调试中控台</a>
+    <a href="../app/">手机 App</a>
+    <a href="../xl330/">XL330 方案</a>
+    <a href="https://github.com/heranhe/hello-microduck" target="_blank" rel="noopener">GitHub ↗</a>
+  </nav>
+</header>
+<main class="content wide home"><section class="home-hero">
+  <div class="home-hero-copy">
+    <p class="home-badge">DESKTOP CONSOLE · SSH 实机标定与诊断</p>
+    <h1>电脑调试中控台</h1>
+    <p class="lead">在本机运行轻量 Python 后台，浏览器直连 MicroDuck 实机 <code>robotd</code>。支持 3D 实时关节与 IMU 姿态同步、一键切换标定/运动模式、自动测方向、单颗与分组批量标定、单圈边界预检与标定备份恢复。</p>
+    <div class="home-actions">
+      <a class="btn main" href="#install">AI 一键安装 / 手动下载 ↓</a>
+      <a class="btn" href="../downloads/hello-microduck-local.zip" download>直接下载调试包 (.zip) ↧</a>
+      <a class="btn ghost" href="../tool/">在线 3D 模拟体验 ↗</a>
+    </div>
+    <ul class="home-checks">
+      <li>Windows / macOS / Linux 通用</li>
+      <li>仅监听本机 127.0.0.1</li>
+      <li>已在飞特 HD-1910 真机实测</li>
+    </ul>
+  </div>
+  <div class="home-hero-stage">
+    <figure class="home-hero-frame">
+      <div class="hero-img-wrap">
+        <span class="hero-corner" aria-hidden="true">CONSOLE // 3D + SSH</span>
+        <img src="../assets/img/tool-pose.webp" width="1280" height="860" loading="eager" decoding="async" alt="MicroDuck 电脑调试中控台 3D 零位参考与标定界面">
+      </div>
+      <figcaption class="home-hero-caption">
+        <span>七步实机调试与标定向导</span>
+        <span class="hero-status"><i></i>默认直连实机</span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="home-section" id="install">
+  <div class="section-head">
+    <h2>安装与启动</h2>
+    <p>推荐直接复制提示词交给 AI 助手自动完成部署；也可以直接下载压缩包手动双击启动</p>
+  </div>
+
+  <div class="install-box" data-tabs>
+    <div class="tab-bar" role="tablist" aria-label="中控台安装方式">
+      <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="ai">方式一：AI 自动安装（推荐 · 复制提示词）</button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="manual">方式二：直接下载 / 手动安装</button>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="ai" role="tabpanel">
+      <div class="prompt-head">
+        <b>把下面整段提示词发给 Claude Code / Codex / Antigravity / Cursor / Trae：</b>
+        <button type="button" class="copy-btn" data-copy-target="prompt-console-page">复制 AI 安装提示词</button>
+      </div>
+      <pre class="prompt-code" id="prompt-console-page">请帮我在本机安装并启动 MicroDuck 电脑调试中控台：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若本地已有目录，请先 git pull 更新到最新 main）。
+2. 检查本机 Python 版本（需要 Python 3.9+）；如未安装请提示或帮我安装。
+3. 创建虚拟环境并安装 backend/requirements.txt（主要是 paramiko），然后启动本机实机中控服务：
+   - Windows：运行 start.cmd，或激活 venv 后运行 python backend/server.py
+   - macOS / Linux：运行 bash start.command
+4. 确认本机服务 http://127.0.0.1:8098/（或实际输出端口）返回正常，并帮我打开浏览器页面。
+5. 如果遇到端口占用、Paramiko 安装失败或 Windows 防火墙 WinError 10013，请直接帮我排查修复。</pre>
+      <p class="ai-hint">启动完成后，把电脑和机器人连到同一个局域网 Wi-Fi，在首页填机器人 SSH 地址（如 <code>radxa@192.168.x.x</code>）即可连接实机。</p>
+    </div>
+
+    <div class="tab-panel" data-tab-panel="manual" role="tabpanel" hidden>
+      <div class="install-actions">
+        <a class="btn main" href="../downloads/hello-microduck-local.zip" download>直接下载本机调试包 (.zip) ↧</a>
+        <a class="btn" href="../downloads/SHA256SUMS.txt" target="_blank" rel="noopener">查看 SHA-256 校验 ↗</a>
+        <a class="btn ghost" href="https://github.com/heranhe/hello-microduck/tree/main/backend" target="_blank" rel="noopener">查看 backend/ 源码 ↗</a>
+      </div>
+      <ol class="how">
+        <li><b>下载并完整解压：</b>确保本机已安装 Python 3.9 或更高版本，首次启动需联网安装依赖。</li>
+        <li><b>启动后台：</b>Windows 双击 <code>start.cmd</code>；macOS 双击 <code>start.command</code>（或在目录中运行 <code>bash start.command</code>）；Linux 运行 <code>bash start.command</code>。</li>
+        <li><b>打开实机页面：</b>浏览器会自动打开 <code>http://127.0.0.1:8098/</code>。填写机器人 SSH 地址与密码（或已配置的 SSH 密钥），首次连接核对主机指纹后即可读取实时状态。</li>
+      </ol>
+      <pre><code>git clone https://github.com/heranhe/hello-microduck.git
+cd hello-microduck
+bash start.command</code></pre>
+      <p class="ai-hint">遇到 SSH 连不上或 WinError 10013？查看 <a href="../feetech/#ssh-troubleshooting">SSH 连接排错步骤 →</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>核心功能亮点</h2>
+    <p>面向飞特 HD-1910 实机标定流程专门优化，全程由机器人端 <code>robotd</code> 校验并落盘</p>
+  </div>
+  <div class="feature-grid">
+    <div class="feature-card">
+      <span class="f-tag">3D 实时姿态</span>
+      <b>实时关节角 + IMU 躺卧同步</b>
+      <p>支持 <code>commissioning</code> 与 <code>motion</code> 双模式实时读取 15 颗舵机位置和 IMU 重力方向，实物放平、扶正或倾斜时左侧 3D 模型同步跟随。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">模式快捷切换</span>
+      <b>3D 右上角一键切换模式</b>
+      <p>3D 展示区右上角常驻「标定模式 / 运动模式」切换按钮，带安全确认弹窗与实时切换状态提示，不用翻找命令行。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">安全急停</span>
+      <b>左下角固定急停卸力 + Alt+X</b>
+      <p>全页面左下角常驻急停卸力栏，支持快捷键 <code>Alt+X</code>；即使弹出对话框也内置卸力按钮，看到实机回读确认再松手。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">零位标定</span>
+      <b>单颗 / 分组（5 颗）批量标定</b>
+      <p>支持左腿 5 颗、右腿 5 颗、头部 5 颗或单颗标定；写入前自动做单圈 <code>0～4095</code> 边界预检并弹出姿态对齐确认。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">测方向 &amp; 备份</span>
+      <b>自动测方向与一键备份恢复</b>
+      <p>内置掰动测方向流程与标定快照备份/恢复，写入标定前自动留档，调歪了可以一键还原。</p>
+    </div>
+    <div class="feature-card">
+      <span class="f-tag">本机隐私安全</span>
+      <b>零云端转发，仅监听本机</b>
+      <p>后端只监听 <code>127.0.0.1</code> 并校验主机指纹；在线网页（<a href="../tool/"><code>/tool/</code></a>）仅作 3D 模拟演示，不发任何 SSH 请求。</p>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>界面预览</h2>
+    <p>完整七步流程预览，也可以点上方按钮直接打开在线 3D 演示体验交互</p>
+  </div>
+  <div class="gallery-4">
+    <figure>
+      <a href="../assets/img/tool-connect.webp" target="_blank" rel="noopener"><img src="../assets/img/tool-connect.webp" width="1280" height="860" loading="lazy" decoding="async" alt="中控台连接步骤界面"></a>
+      <figcaption><b>1 连接机器人</b>填 SSH 地址并核对主机指纹，默认进入实机模式。</figcaption>
+    </figure>
+    <figure>
+      <a href="../assets/img/tool-check.webp" target="_blank" rel="noopener"><img src="../assets/img/tool-check.webp" width="1280" height="860" loading="lazy" decoding="async" alt="中控台舵机在线检查界面"></a>
+      <figcaption><b>2 实时检查</b>15 颗舵机在线状态、实时位置、电压温度与 IMU 姿态同屏核对。</figcaption>
+    </figure>
+    <figure>
+      <a href="../assets/img/tool-pose.webp" target="_blank" rel="noopener"><img src="../assets/img/tool-pose.webp" width="1280" height="860" loading="lazy" decoding="async" alt="中控台摆零位标定界面"></a>
+      <figcaption><b>3 摆零位标定</b>对照固定参考躺姿，按单颗或左腿/右腿/头部 5 颗一组标定。</figcaption>
+    </figure>
+    <figure>
+      <a href="../assets/img/tool-try.webp" target="_blank" rel="noopener"><img src="../assets/img/tool-try.webp" width="1280" height="860" loading="lazy" decoding="async" alt="中控台试站与微调界面"></a>
+      <figcaption><b>4 试站与复查</b>核对 IMU 与站姿，有偏差可单独重标某一颗而不影响其它关节。</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="home-repo">
+    <span class="tag">继续探索</span>
+    <h2>配合手机 App 或装机教程一起用</h2>
+    <p>装完标定好后，平时出门遛鸭子可以直接用配套的 Flutter 手机 App 遥控、看图传、放动作。</p>
+    <div class="home-actions">
+      <a class="btn main" href="../app/">查看并安装手机 App →</a>
+      <a class="btn" href="../feetech/">返回五步装机教程</a>
+      <a class="btn ghost" href="../">回到首页</a>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="foot">
+  <p><b>非官方教程。</b>与 MicroDuck 官方团队 Pollen Robotics 无关，没有得到官方授权或认可。MicroDuck 是 Pollen Robotics 的开源项目。</p>
+  <p>照片和接线图来自作者的实际装配。<a href="https://github.com/heranhe/hello-microduck" target="_blank" rel="noopener">在 GitHub 上查看或修改这个教程 ↗</a></p>
+</footer>
+</body>
+</html>

@@ -16,8 +16,9 @@
   </div>
   <nav class="topnav" aria-label="网站导航">
     <a href="../feetech/">飞特方案</a>
+    <a href="../console/">调试中控台</a>
+    <a href="../app/">手机 App</a>
     <a href="../xl330/">XL330 方案</a>
-    <a href="../feetech/#local-debug">调试工具部署</a>
     <a href="https://github.com/heranhe/hello-microduck" target="_blank" rel="noopener">GitHub ↗</a>
   </nav>
 </header>
@@ -445,7 +446,7 @@
 <div class="pager"><a class="btn" href="#boards">↑ 上一步：主板、HAT 和接线</a><a class="btn main" href="#calibrate">继续：用调试工具标定 ↓</a></div></section><section class="guide-section" id="calibrate" aria-label="第 5 步：用调试工具标定"><p class="eyebrow">第 5 步，共 5 步</p><h2>用调试工具标定</h2>
 <p class="lead">下载本机调试包，在自己的电脑上启动后台，再用浏览器连接 MicroDuck。标定结果由机器人端的 robotd 校验并保存。</p>
 
-<p><a class="btn main" href="../downloads/hello-microduck-local.zip" download>下载本机调试包 ↧</a> <a class="btn" href="#local-debug">查看安装步骤 ↓</a></p>
+<p><a class="btn main" href="../downloads/hello-microduck-local.zip" download>下载本机调试包 ↧</a> <a class="btn" href="../console/">AI 一键安装提示词 &amp; 中控详情 →</a> <a class="btn" href="../app/">配套手机 App →</a></p>
 
 <div class="note">
   <b>本机向导默认连接实机</b>
@@ -458,7 +459,7 @@
   <li><b>启动本机后台：</b>macOS 可双击 <code>start.command</code>，或在项目目录运行 <code>bash start.command</code>；Windows 安装 Python（含 Launcher）后双击 <code>start.cmd</code>；Linux 同样运行 <code>bash start.command</code>。</li>
   <li><b>在自己的电脑打开：</b>电脑和 MicroDuck 要连在同一个 Wi-Fi。启动器会打开 <code>http://127.0.0.1:8098/</code> 的实机调试页。直接填写机器人 SSH 地址和密码，或使用已经配置好的密钥；首次连接需核对 SSH 主机指纹。密码不会保存到浏览器或文件。</li>
   <li><b>确认固件接口：</b>机器人需已运行支持 <code>robot.busStatus</code> 与 <code>robot.busCommand</code> 的飞特版 robotd，默认 socket 为 <code>/run/robotd.sock</code>。写入标定前先在页面里切到标定模式（<code>commissioning</code>）；本工具不会替你安装固件。</li>
-  <li><b>读取、再采集：</b>核对总线和 IMU 反馈，支撑机身并卸力，先按模型上的箭头掰动关节测出方向，再摆回零位写入标定。写入前会自动备份。「停止并卸力」固定在左下角，点一次就发出，看到“已确认全部卸力”再松手。单颗回中位要求先拆下舵盘。</li>
+  <li><b>读取、再采集：</b>核对 15 颗舵机和 IMU 实时姿态反馈，在 3D 展示区右上角可一键切换标定/运动模式；支撑机身并卸力后，可先按模型箭头测方向，再按左侧固定躺姿参考图单颗或分组（左腿 5 颗 / 右腿 5 颗 / 头部 5 颗）批量标零，写入前会自动备份并做单圈边界预检。「停止并卸力」固定在左下角（快捷键 <code>Alt+X</code>），看到“已确认全部卸力”再松手。单颗回中位要求先拆下舵盘。</li>
 </ol>
 <pre><code>git clone https://github.com/heranhe/hello-microduck.git
 cd hello-microduck
@@ -471,9 +472,9 @@ bash start.command</code></pre>
   <li><b>按提示核对下一项：</b>连接被拒绝时检查 SSH 服务和端口。出现认证失败时核对用户名、密码或密钥。SSH 登录成功但读取 robotd 失败时，检查机器人的 robotd 服务和 socket 路径。</li>
   <li><b>已连接但舵机无读数：</b><code>motion</code> 和 <code>commissioning</code> 模式都可以读舵机反馈。确认使用新版下载包。如果仍无读数，请检查舵机供电、总线接线和固件状态。写入标定需要切到标定模式并确认卸力。</li>
 </ol>
-<div class="note warn">
-  <b>真实功能与验收范围</b>
-  <p>后台已实现真实 SSH、总线/IMU 原始反馈、模式切换、测方向、单关节和批量标定、备份恢复、IMU 安装确认、卸力、单颗回中位。目前只通过协议夹具和自动测试验证，还没有在真实机器人上验收；首次使用先核对固件和只读反馈。摄像头视频、ToF 服务、手柄配对和行走策略未接入这个后台。</p>
+<div class="note">
+  <b>已验证的实机功能范围</b>
+  <p>本机中控后台已在飞特 HD-1910 真机（<code>robotd</code>）实测跑通：SSH 主机指纹核验、<code>commissioning</code> / <code>motion</code> 双模式 3D 实时关节与 IMU 姿态同步、右上角模式快捷切换、测方向、单关节与分组 5 颗批量标定（含单圈边界预检）、标定备份恢复、IMU 安装确认、急停卸力与拆盘单颗回中位。日常手机遥控、蓝牙配网、ToF 雷达与 WebRTC 实时视频请使用同仓库的 <a href="../app/">MicroDuck 手机 App（<code>mobile/</code>）→</a>。</p>
 </div>
 <p>装机前的 ID 编号使用 <a href="#fd-software">灵影 TTL Adapter(A) + 仓库随附飞特 FD 软件</a>。它通过 USB 串口连接单颗舵机，与装机后的 SSH 调试后台是两条不同流程。</p>
 <p><a class="btn" href="../tool/">仅预览七步流程（模拟数据）↗</a></p>

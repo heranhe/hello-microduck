@@ -1,32 +1,388 @@
-<section class="hero">
-  <h1>hello-microduck</h1>
-  <p class="lead">手把手做一只 MicroDuck。从买零件到标定好，一步一步来，关键步骤配了照片和接线图。</p>
+<section class="home-hero">
+  <div class="home-hero-copy">
+    <p class="home-badge">非官方开源装配 + 配套软件 · FEETECH HD-1910</p>
+    <h1>hello-microduck</h1>
+    <p class="lead">手把手做一只桌面双足机器人 MicroDuck。除了五步装机图文与接线图，本站还提供配套的<strong>电脑调试中控台</strong>与<strong>手机 App（iOS / Android）</strong>——推荐复制提示词让 AI 自动帮你安装，也支持直接点击手动部署。</p>
+    <div class="home-actions">
+      <a class="btn main" href="#software">安装中控台与手机 App ↓</a>
+      <a class="btn" href="feetech/">开始五步装机教程 →</a>
+      <a class="btn ghost" href="tool/">在线 3D 预览 ↗</a>
+    </div>
+    <ul class="home-checks">
+      <li>电脑中控台 + 手机 App 同库开源</li>
+      <li>AI 提示词一键安装 / 手动直装</li>
+      <li>15 颗飞特舵机实装与接线图</li>
+    </ul>
+  </div>
+  <div class="home-hero-stage">
+    <figure class="home-hero-frame">
+      <div class="hero-img-wrap">
+        <span class="hero-corner" aria-hidden="true">MICRODUCK // 15-DOF</span>
+        <img src="assets/img/hero-microduck.webp" width="1000" height="900" loading="eager" fetchpriority="high" decoding="async" alt="作者手托旧化涂装 MicroDuck 桌面双足机器人实拍">
+      </div>
+      <figcaption class="home-hero-caption">
+        <span>MicroDuck · 作者手托实拍（飞特 HD-1910）</span>
+        <span class="hero-status"><i></i>实机已跑通</span>
+      </figcaption>
+    </figure>
+  </div>
 </section>
 
-<h2>选一个方案</h2>
-<div class="cards">
-  <a class="card" href="feetech/">
-    <span class="tag">可以开始</span>
-    <h2>飞特 HD-1910</h2>
-    <p>用飞特 HD-1910 舵机代替官方的 XL330。舵机便宜、好买，装配多几步。</p>
-  </a>
-  <div class="card off" aria-disabled="true">
-    <span class="tag">准备中</span>
-    <h2>官方 XL330</h2>
-    <p>按官方原版用 ROBOTIS XL330 舵机，装起来更简单。<a href="xl330/">看看进度</a></p>
+<section class="home-stats" aria-label="项目关键信息">
+  <div class="stat">
+    <b>中控 + App</b>
+    <span>双端配套软件开源</span>
+    <small>电脑 3D SSH 标定台 + Flutter 手机 App</small>
   </div>
-</div>
+  <div class="stat">
+    <b>AI 一键装</b>
+    <span>复制提示词自动部署</span>
+    <small>支持 Claude Code / Codex / Cursor / Antigravity</small>
+  </div>
+  <div class="stat">
+    <b>15 颗</b>
+    <span>飞特 HD-1910 舵机</span>
+    <small>参考硬件合计 ≈ ¥2,113，现货好买</small>
+  </div>
+  <div class="stat">
+    <b>5 步完成</b>
+    <span>一页长图文 + 接线图</span>
+    <small>每步均配实拍照片、针脚图与排错</small>
+  </div>
+</section>
 
-<h2>飞特方案一共五步</h2>
-<ol class="road">
-  <li><div><b><a href="feetech/#materials">准备材料和打印</a></b><span>买齐零件，打印外壳。</span></div></li>
-  <li><div><b><a href="feetech/#servo-id">给舵机设 ID</a></b><span>每颗舵机一个编号，装之前先设好。</span></div></li>
-  <li><div><b><a href="feetech/#boards">主板、HAT 和接线</a></b><span>接摄像头、焊 ToF、接舵机线，再装到身体里。</span></div></li>
-  <li><div><b><a href="feetech/#system">写入系统、通电</a></b><span>把系统写进 TF 卡，插卡，接上电。</span></div></li>
-  <li><div><b><a href="feetech/#calibrate">用调试工具标定</a></b><span>查看本机部署与版本要求，预览标定流程。</span></div></li>
-</ol>
-<p><a class="btn main" href="feetech/">从第 1 步开始 →</a></p>
+<section class="home-section" id="software">
+  <div class="section-head">
+    <h2>调试中控台 &amp; 手机 App</h2>
+    <p>统一维护在 <code>hello-microduck</code> 仓库：首选复制提示词交给 AI 自动安装，也可直接点击手动安装</p>
+  </div>
 
-<h2>也可以在 GitHub 上看</h2>
-<p>整套教程的图文版在 GitHub 仓库里：采购清单和价格、接线图、调试工具每一步的截图和说明，都写在仓库首页，可以直接收藏或提出修改。</p>
-<p><a class="btn" href="https://github.com/heranhe/hello-microduck" target="_blank" rel="noopener">打开 GitHub 仓库 ↗</a></p>
+  <div class="soft-grid">
+    <!-- 电脑调试中控台 -->
+    <article class="soft-card is-console" id="console-install">
+      <div class="soft-head">
+        <div class="soft-title-row">
+          <div class="soft-brand">
+            <div>
+              <h3>电脑调试中控台</h3>
+              <small>Windows / macOS / Linux · 本机 Python + 3D 浏览器界面</small>
+            </div>
+          </div>
+          <span class="soft-pill">SSH 实机标定</span>
+        </div>
+        <p class="soft-desc">通过局域网 SSH 直连机器人 <code>robotd</code>，提供 3D 实时关节与 IMU 姿态同步、右上角标定/运动模式一键切换、自动测方向、单颗与分组（5 颗）批量标定、单圈边界预检、标定备份恢复与左下角固定卸力急停。</p>
+      </div>
+
+      <a class="soft-preview soft-preview-desktop" href="console/" aria-label="查看电脑调试中控台详情">
+        <img src="assets/img/tool-pose.webp" width="1280" height="860" loading="lazy" decoding="async" alt="MicroDuck 电脑调试中控台 3D 标定界面">
+      </a>
+
+      <div class="soft-body">
+        <div class="install-box" data-tabs>
+          <div class="tab-bar" role="tablist" aria-label="电脑调试中控台安装方式">
+            <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="ai">AI 安装（推荐 · 提示词）</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="manual">手动直接安装</button>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="ai" role="tabpanel">
+            <div class="prompt-head">
+              <b>发给电脑上的 AI 助手（Codex / Claude / Cursor）</b>
+              <button type="button" class="copy-btn" data-copy-target="prompt-console-home">复制 AI 安装提示词</button>
+            </div>
+            <pre class="prompt-code" id="prompt-console-home">请帮我在本机安装并启动 MicroDuck 电脑调试中控台：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若本地已有目录则 git pull 更新到最新 main）。
+2. 检查本机是否有 Python 3.9+；如缺少请先提示或帮我安装。
+3. 在项目目录创建/使用虚拟环境并安装 backend/requirements.txt 依赖，然后启动本机实机中控服务（Windows 可运行 start.cmd 或 python backend/server.py；macOS/Linux 运行 bash start.command）。
+4. 验证 http://127.0.0.1:8098/（或实际输出端口）可正常访问并帮我打开页面；如果遇到端口占用、防火墙 WinError 10013 或依赖报错，请直接帮我排查修复。</pre>
+            <p class="ai-hint">把上面这段话直接粘贴给 AI 编程工具，它会自动拉取最新源码、装好依赖并启动本机后台。</p>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="manual" role="tabpanel" hidden>
+            <ol class="install-mini-steps">
+              <li>点击下方下载并完整解压本机调试包（需要 Python 3.9+）。</li>
+              <li>Windows 双击 <code>start.cmd</code>；macOS / Linux 运行 <code>bash start.command</code>。</li>
+              <li>浏览器自动打开 <code>http://127.0.0.1:8098/</code>，填机器人 SSH 地址即可连接实机。</li>
+            </ol>
+            <div class="install-actions">
+              <a class="btn main sm" href="downloads/hello-microduck-local.zip" download>直接下载调试包 (.zip) ↧</a>
+              <a class="btn sm" href="downloads/SHA256SUMS.txt" target="_blank" rel="noopener">SHA-256 校验 ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="install-actions">
+          <a class="btn sm accent" href="console/">查看中控台全部功能与截图 →</a>
+          <a class="btn sm ghost" href="tool/">在线 3D 模拟体验 ↗</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 手机 App -->
+    <article class="soft-card is-app" id="app-install">
+      <div class="soft-head">
+        <div class="soft-title-row">
+          <div class="soft-brand">
+            <img class="soft-icon" src="assets/img/mobile-app-icon.webp" width="92" height="92" loading="lazy" decoding="async" alt="MicroDuck 手机 App 图标">
+            <div>
+              <h3>MicroDuck 手机 App</h3>
+              <small>iOS / Android · Flutter 原生（<code>mobile/</code>）</small>
+            </div>
+          </div>
+          <span class="soft-pill orange">蓝牙 + WebRTC + SSH</span>
+        </div>
+        <p class="soft-desc">纯 Flutter 原生实现，直连机器人固件通道（免在机器人额外部署服务）。支持蓝牙配网与配对、20 Hz 3D 实时同步与摇杆控制、技能动作表与自训 <code>.onnx</code>、行走/轮滑切换、手机端标定、IMU 水平仪、ToF 8×8 雷达与 WebRTC 实时图传。</p>
+      </div>
+
+      <a class="soft-preview soft-preview-mobile" href="app/" aria-label="查看 MicroDuck 手机 App 详情">
+        <div class="phone-shot">
+          <img src="assets/img/mobile-app-splash.webp" width="640" height="1147" loading="lazy" decoding="async" alt="MicroDuck 手机 App 启动插画页">
+        </div>
+        <div class="phone-shot">
+          <img src="assets/img/mobile-app-joints.webp" width="640" height="1391" loading="lazy" decoding="async" alt="MicroDuck 手机 App 关节分组调试界面">
+        </div>
+      </a>
+
+      <div class="soft-body">
+        <div class="install-box" data-tabs>
+          <div class="tab-bar" role="tablist" aria-label="手机 App 安装方式">
+            <button type="button" class="tab-btn is-active orange" role="tab" aria-selected="true" data-tab="ai-ios">AI 安装 iPhone（推荐）</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="ai-android">AI 安装 Android</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="manual">手动安装 / 源码</button>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="ai-ios" role="tabpanel">
+            <div class="prompt-head">
+              <b>发给 Mac 上的 AI 助手（需已用 USB 连接 iPhone）</b>
+              <button type="button" class="copy-btn" data-copy-target="prompt-app-ios-home">复制 AI 安装提示词</button>
+            </div>
+            <pre class="prompt-code" id="prompt-app-ios-home">请帮我把 MicroDuck 手机 App（iOS Release 版）编译并安装到我的 iPhone：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若已有目录则更新到最新 main），进入 mobile/ 目录。
+2. 先阅读 mobile/README.md 和 mobile/docs/iOS真机部署注意事项.md。注意：日常使用必须安装 Release 包，不能装 Debug 包（否则断开电脑无法打开）。
+3. 检查本机 Flutter、Xcode 和已连接的 iPhone（运行 xcrun devicectl list devices 找到 physical 且 connected 的设备 UDID）；如缺少本地签名配置，先参考 mobile/ios/Flutter/Signing.xcconfig.example 引导我配置（不要提交个人签名信息到 Git）。
+4. 使用 bash scripts/install-ios-release.sh &lt;设备UDID&gt; 构建并覆盖安装 Release 包，完成后提醒我断开 Mac 从桌面重新打开验证。</pre>
+            <p class="ai-hint">脚本会自动在 <code>/private/tmp</code> 构建 AOT Release 包，规避 iCloud / Documents 目录签名失败。</p>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="ai-android" role="tabpanel" hidden>
+            <div class="prompt-head">
+              <b>发给电脑上的 AI 助手（支持直接装手机或导出 APK）</b>
+              <button type="button" class="copy-btn" data-copy-target="prompt-app-android-home">复制 AI 安装提示词</button>
+            </div>
+            <pre class="prompt-code" id="prompt-app-android-home">请帮我构建并安装 MicroDuck 手机 App 的 Android Release 版：
+1. 克隆仓库 https://github.com/heranhe/hello-microduck.git（若已有目录则更新到最新 main），进入 mobile/ 目录。
+2. 检查本机 Flutter、Java 和 Android SDK 环境（flutter doctor），有缺失请帮我补齐或给出最小安装步骤。
+3. 执行 flutter pub get，并运行 flutter build apk --release 生成安装包；如果我已经用 USB 连上了开启调试的安卓手机（adb devices 可见），请直接帮我安装到手机上并验证可启动。</pre>
+            <p class="ai-hint">构建完成后会生成 <code>mobile/build/app/outputs/flutter-apk/app-release.apk</code>，可直接传到手机安装。</p>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="manual" role="tabpanel" hidden>
+            <ol class="install-mini-steps">
+              <li>克隆仓库并进入目录：<code>git clone https://github.com/heranhe/hello-microduck.git &amp;&amp; cd hello-microduck/mobile</code></li>
+              <li><b>iPhone（macOS）：</b>先看 <code>docs/iOS真机部署注意事项.md</code>，查 UDID 后运行 <code>bash scripts/install-ios-release.sh &lt;设备UDID&gt;</code>。</li>
+              <li><b>Android：</b>安装 Flutter &amp; Android SDK 后运行 <code>flutter pub get &amp;&amp; flutter build apk --release</code>。</li>
+            </ol>
+            <div class="install-actions">
+              <a class="btn main sm" href="https://github.com/heranhe/hello-microduck/archive/refs/heads/main.zip">直接下载仓库源码 (.zip) ↧</a>
+              <a class="btn sm" href="https://github.com/heranhe/hello-microduck/tree/main/mobile" target="_blank" rel="noopener">查看 mobile/ 源码 ↗</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="install-actions">
+          <a class="btn sm accent" href="app/">查看手机 App 全部页面与说明 →</a>
+          <a class="btn sm ghost" href="https://github.com/heranhe/hello-microduck/blob/main/mobile/docs/iOS%E7%9C%9F%E6%9C%BA%E9%83%A8%E7%BD%B2%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9.md" target="_blank" rel="noopener">iOS 部署必读 ↗</a>
+        </div>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>选一个装机方案</h2>
+    <p>目前主推飞特 HD-1910 方案，完整五步图文已上线</p>
+  </div>
+  <div class="cards home-plans">
+    <a class="card plan-active" href="feetech/">
+      <span class="tag">可以开始</span>
+      <h3>飞特 HD-1910</h3>
+      <p>用飞特 HD-1910 舵机代替官方 XL330。舵机便宜、现货好买，装配只多几步接线与编号。</p>
+      <ul class="chips">
+        <li>15 颗 HD-1910</li>
+        <li>含单 J13 接线图</li>
+        <li>中控台 + 手机 App</li>
+      </ul>
+      <span class="card-go">进入五步完整教程 →</span>
+    </a>
+    <div class="card off" aria-disabled="true">
+      <span class="tag">准备中</span>
+      <h3>官方 XL330</h3>
+      <p>按官方原版用 ROBOTIS XL330 舵机，线序免改、装起来更直接，本方案教程整理中。</p>
+      <ul class="chips">
+        <li>ROBOTIS XL330</li>
+        <li>原版结构</li>
+      </ul>
+      <p class="card-go"><a href="xl330/">看看当前进度 →</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>飞特方案一共五步</h2>
+    <p>所有步骤在一页内连续排布，可按顺序做或直接跳章</p>
+  </div>
+  <ol class="step-grid">
+    <li>
+      <a class="step-card" href="feetech/#materials">
+        <div class="step-thumb">
+          <span class="step-num">01</span>
+          <img src="assets/img/step-materials.webp" width="960" height="617" loading="lazy" decoding="async" alt="白橙配色的 MicroDuck 成品与打印结构外观">
+        </div>
+        <div class="step-body">
+          <h3>准备材料和打印</h3>
+          <p>核对五类采购清单与预算，提前打印外壳结构件。</p>
+        </div>
+      </a>
+    </li>
+    <li>
+      <a class="step-card" href="feetech/#servo-id">
+        <div class="step-thumb pos-servo">
+          <span class="step-num">02</span>
+          <img src="assets/img/tool-check.webp" width="1280" height="860" loading="lazy" decoding="async" alt="15 颗舵机 ID 编号与在线状态总览">
+        </div>
+        <div class="step-body">
+          <h3>给舵机设 ID</h3>
+          <p>用灵影调试板与 FD 软件给 15 颗舵机编号并归中。</p>
+        </div>
+      </a>
+    </li>
+    <li>
+      <a class="step-card" href="feetech/#boards">
+        <div class="step-thumb">
+          <span class="step-num">03</span>
+          <img src="assets/img/single-j13-wiring.png" width="1600" height="1440" loading="lazy" decoding="async" alt="单 J13 全机总线接线图">
+        </div>
+        <div class="step-body">
+          <h3>主板、HAT 和接线</h3>
+          <p>接摄像头、焊 ToF、核对线序，按单 J13 接总线。</p>
+        </div>
+      </a>
+    </li>
+    <li>
+      <a class="step-card" href="feetech/#system">
+        <div class="step-thumb">
+          <span class="step-num">04</span>
+          <img src="assets/img/camera-to-zero3w.webp" width="1050" height="1400" loading="lazy" decoding="async" alt="Radxa ZERO 3W 主控与摄像头连接实拍">
+        </div>
+        <div class="step-body">
+          <h3>写入系统、通电</h3>
+          <p>将镜像写进 TF 卡，核对供电口与启动状态。</p>
+        </div>
+      </a>
+    </li>
+    <li>
+      <a class="step-card" href="feetech/#calibrate">
+        <div class="step-thumb">
+          <span class="step-num">05</span>
+          <img src="assets/img/tool-pose.webp" width="1280" height="860" loading="lazy" decoding="async" alt="MicroDuck 网页调试工具摆零位界面">
+        </div>
+        <div class="step-body">
+          <h3>用调试工具标定</h3>
+          <p>运行本机中控台连 SSH，读取总线反馈并逐关节标零。</p>
+        </div>
+      </a>
+    </li>
+    <li class="step-cta-item">
+      <div class="step-cta-card">
+        <span class="tag">五步一页直通</span>
+        <h3>准备好了？</h3>
+        <p>五步都在同一页，打开就能跟着做，左侧目录可随时跳章。</p>
+        <a class="btn main" href="feetech/">从第 1 步开始 →</a>
+      </div>
+    </li>
+  </ol>
+</section>
+
+<section class="home-section">
+  <div class="section-head">
+    <h2>教程里有什么</h2>
+    <p>所有关键节点都有实拍图、电路核对图与双端配套工具</p>
+  </div>
+  <div class="showcase-grid">
+    <a class="showcase-card span-7" href="feetech/#single-j13">
+      <div class="showcase-media">
+        <img src="assets/img/single-j13-wiring.png" width="1600" height="1440" loading="lazy" decoding="async" alt="MicroDuck 单 J13 全机总线接线图">
+      </div>
+      <div class="showcase-meta">
+        <span class="tag">接线图</span>
+        <h3>单 J13 全机总线接线图</h3>
+        <p>清晰标出 15 颗舵机 ID、IMU 与电池汇合走线</p>
+      </div>
+    </a>
+    <a class="showcase-card span-5" href="feetech/#boards">
+      <div class="showcase-media">
+        <img src="assets/img/camera-to-zero3w.webp" width="1050" height="1400" loading="lazy" decoding="async" alt="Radxa ZERO 3W 主控与 8M 219 摄像头排线连接实拍">
+      </div>
+      <div class="showcase-meta">
+        <span class="tag">装配实拍</span>
+        <h3>ZERO 3W 与摄像头排线</h3>
+        <p>主板与 8M 219 摄像头排线方向实拍对照</p>
+      </div>
+    </a>
+    <a class="showcase-card span-5" href="feetech/#boards">
+      <div class="showcase-media">
+        <img src="assets/img/hat-servo-pins.webp" width="933" height="830" loading="lazy" decoding="async" alt="HAT 舵机接口针脚与线序对照图">
+      </div>
+      <div class="showcase-meta">
+        <span class="tag">接口核对</span>
+        <h3>HAT 针脚与线序对照</h3>
+        <p>明确区分原版 HAT 与飞特兼容版线序差异</p>
+      </div>
+    </a>
+    <a class="showcase-card span-7" href="console/">
+      <div class="showcase-media">
+        <img src="assets/img/tool-try.webp" width="1280" height="860" loading="lazy" decoding="async" alt="MicroDuck 电脑调试中控台界面">
+      </div>
+      <div class="showcase-meta">
+        <span class="tag">电脑中控 + 手机 App</span>
+        <h3>实机调试中控台与手机 App</h3>
+        <p>提供 AI 提示词自动安装与手动直装，支持在线 3D 模拟体验</p>
+      </div>
+    </a>
+  </div>
+</section>
+
+<section class="home-section home-bottom">
+  <div class="home-faq">
+    <h2>开始前常问</h2>
+    <div class="faq-list">
+      <details class="faq-item">
+        <summary>什么是“AI 安装”？我不会敲命令能用吗？</summary>
+        <p>只要你电脑装了任意 AI 编程工具（如 Claude Code、Codex、Antigravity、Cursor、Trae），点“复制 AI 安装提示词”直接发给它，AI 会自动帮你拉取仓库、配好 Python / Flutter 环境、启动中控台或打包安装到手机，遇到报错也能直接帮你修。</p>
+      </details>
+      <details class="faq-item">
+        <summary>网页上的调试工具可以直接连机器人吗？</summary>
+        <p>在线版（<code>/tool/</code>）只提供 3D 模拟流程预览；连接真实机器人需要运行本机调试中控台，或用 <code>mobile/</code> 手机 App 通过局域网 SSH / WebRTC / 蓝牙直连机器人。</p>
+      </details>
+      <details class="faq-item">
+        <summary>手机 App 需要在机器人上额外装后台吗？</summary>
+        <p>不需要。<code>mobile/</code> 里的 Flutter App 直接复用飞特固件自带的蓝牙（<code>btd</code>）、WebRTC（<code>mediad</code>）和 SSH（<code>robotd</code>）通道，装好 App 就能连。</p>
+      </details>
+      <details class="faq-item">
+        <summary>需要会焊接吗？约 ¥2,113 的合计包含电池吗？</summary>
+        <p>只有 ToF 测距模块的 4 根排线需要基础焊接，其余以插接为主。约 ¥2,113 仅统计核心硬件、传感器、电路板套件、线材与调试板，不含运费、3D 打印耗材、螺丝及电池。</p>
+      </details>
+    </div>
+  </div>
+  <div class="home-repo">
+    <span class="tag">统一开源仓库</span>
+    <h2>教程、中控台与手机 App 都在这里</h2>
+    <p>整套五步装机图文、采购清单、电脑 SSH 调试中控台（<code>backend/</code>）以及 iOS / Android 手机 App（<code>mobile/</code>）已全部统一维护在同一个 GitHub 仓库里。</p>
+    <div class="home-actions">
+      <a class="btn" href="https://github.com/heranhe/hello-microduck" target="_blank" rel="noopener">打开 GitHub 仓库 ↗</a>
+      <a class="btn ghost" href="console/">调试中控台 →</a>
+      <a class="btn ghost" href="app/">手机 App →</a>
+    </div>
+  </div>
+</section>

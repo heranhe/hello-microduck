@@ -30,6 +30,8 @@ FEETECH = [
 PAGES = [
     ("index.html", "index.html", "hello-microduck", 0),
     ("feetech/index.html", "feetech/index.html", "飞特 HD-1910 方案", 0),
+    ("console/index.html", "console.html", "调试中控台", 0),
+    ("app/index.html", "app.html", "手机 App", 0),
     ("xl330/index.html", "xl330/index.html", "官方 XL330 方案", 0),
 ]
 
@@ -75,7 +77,8 @@ def page(title: str, body: str, step: int, depth: int) -> str:
             sections.append(f'<section class="guide-section" id="{slug}" aria-label="第 {i} 步：{html.escape(name)}"><p class="eyebrow">第 {i} 步，共 {len(FEETECH)} 步</p>{content}{pager(i, up)}</section>')
         layout = f'<div class="with-steps guide">{step_nav(1, up)}<main class="content">{"".join(sections)}</main></div>'
     else:
-        layout = f'<main class="content wide">{body}</main>'
+        wide_cls = "content wide home" if title in ("hello-microduck", "调试中控台", "手机 App") else "content wide"
+        layout = f'<main class="{wide_cls}">{body}</main>'
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -94,8 +97,9 @@ def page(title: str, body: str, step: int, depth: int) -> str:
   </div>
   <nav class="topnav" aria-label="网站导航">
     <a href="{up}feetech/">飞特方案</a>
+    <a href="{up}console/">调试中控台</a>
+    <a href="{up}app/">手机 App</a>
     <a href="{up}xl330/">XL330 方案</a>
-    <a href="{up}feetech/#local-debug">调试工具部署</a>
     <a href="{REPO}" target="_blank" rel="noopener">GitHub ↗</a>
   </nav>
 </header>
