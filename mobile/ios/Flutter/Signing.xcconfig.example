@@ -1,0 +1,2 @@
+// 复制为 Signing.xcconfig 后填入自己的 Apple 开发者 Team ID。Signing.xcconfig 已被 .gitignore 忽略。
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

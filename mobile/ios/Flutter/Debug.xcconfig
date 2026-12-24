@@ -1,0 +1,3 @@
+#include "Generated.xcconfig"
+// 本机签名：复制 Signing.xcconfig.example 为 Signing.xcconfig 并填入 Team ID（该文件不提交）
+#include? "Signing.xcconfig"

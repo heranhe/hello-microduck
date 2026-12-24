@@ -28,6 +28,7 @@
   - [第 5 步：用调试工具标定](#第-5-步用调试工具标定)
   - [调试工具功能说明](#调试工具功能说明)
 - [采购清单和价格](#采购清单和价格)
+- [手机 App（iOS / Android）](#手机-appios--android)
 - [还在补充](#还在补充)
 - [修改这个教程](#修改这个教程)
 - [第三方资料和署名](#第三方资料和署名)
@@ -395,6 +396,12 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory site
 
 [固件构建与使用说明](firmware/README.md)包含启动配置写入修复、统一默认密码，以及在主板上保存并应用的摄像头实际像素标定。[固件下载](https://github.com/heranhe/hello-microduck/releases)见 Release。新镜像仍需实机刷卡和反复重启验收。
 
+## 手机 App（iOS / Android）
+
+手机 App 源码统一维护在 [`mobile/`](mobile/README.md) 目录（基于 Flutter 实现，支持 iOS 与 Android），直接通过蓝牙、WebRTC 与 SSH 兼容固件通道，支持运动控制、3D 实时姿态、标定、传感器/摄像头实时视频与 R3 V360（自由探索、激光追踪、M4 面板）。
+
+iOS 真机部署与本机签名配置说明见 [`mobile/docs/iOS真机部署注意事项.md`](mobile/docs/iOS真机部署注意事项.md)。构建前请复制 `mobile/ios/Flutter/Signing.xcconfig.example` 为 `mobile/ios/Flutter/Signing.xcconfig` 并填入自己的 Apple Team ID（该文件已被 `mobile/.gitignore` 忽略，不要提交进仓库）。
+
 ## 还在补充
 
 - [x] 在 MakerWorld 发布飞特 HD-1910 版 3MF 摆盘
@@ -427,6 +434,8 @@ hello-microduck/
 ├── tool/
 │   └── calibration.html  调试工具（单文件）
 ├── backend/              真实 SSH 后台与本机界面
+├── firmware/             Hello 固件与 R3 V360 加装包
+├── mobile/               手机 App（Flutter，支持 iOS / Android）
 ├── tools/feetech/        官方 FD 软件原包、许可、灵影操作步骤
 ├── start.command         macOS / Linux 启动器
 ├── start.cmd             Windows 启动器
