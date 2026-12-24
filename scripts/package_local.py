@@ -11,6 +11,16 @@ OUT = ROOT / 'site' / 'downloads'
 
 
 ARCHIVE = OUT / 'hello-microduck-local.zip'
+TEXT_EXTENSIONS = {'.py', '.js', '.mjs', '.cjs', '.css', '.html', '.md', '.json', '.txt', '.command', '.cmd', '.yml', '.yaml', '.toml', '.svg'}
+TEXT_NAMES = {'.gitignore', '_redirects', 'LICENSE'}
+
+
+def canonical_bytes(path: Path) -> bytes:
+    """统一文本文件为 LF，避免 Windows(CRLF) 与 Linux CI(LF) 打包结果不一致。"""
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_EXTENSIONS or path.name in TEXT_NAMES:
+        return data.replace(b'\r\n', b'\n')
+    return data
 
 
 def bundle_files():
@@ -32,7 +42,7 @@ def check():
     expected = {'hello-microduck/' + p.relative_to(ROOT).as_posix(): p for p in bundle_files()}
     with ZipFile(ARCHIVE) as bundle:
         names = set(bundle.namelist())
-        stale = [n for n in sorted(names & set(expected)) if bundle.read(n) != expected[n].read_bytes()]
+        stale = [n for n in sorted(names & set(expected)) if bundle.read(n) != canonical_bytes(expected[n])]
     problems = stale + sorted(names ^ set(expected))
     digest = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
     if digest not in (OUT / 'SHA256SUMS.txt').read_text(encoding='utf-8'):
@@ -49,17 +59,18 @@ def main():
         for path in bundle_files():
             info = ZipInfo('hello-microduck/' + path.relative_to(ROOT).as_posix(), (2026, 11, 6, 0, 0, 0))
             info.compress_type = ZIP_DEFLATED
-            info.external_attr = (path.stat().st_mode & 0xffff) << 16
-            bundle.writestr(info, path.read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
+            mode = 0o100755 if path.name == 'start.command' else 0o100644
+            info.external_attr = mode << 16
+            bundle.writestr(info, canonical_bytes(path), compress_type=ZIP_DEFLATED, compresslevel=9)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (OUT / 'SHA256SUMS.txt').write_text('%s  %s\n' % (digest, archive.name), encoding='utf-8')
+    (OUT / 'SHA256SUMS.txt').write_text('%s  %s\n' % (digest, archive.name), encoding='utf-8', newline='\n')
     license_path = ROOT / 'tools/feetech/LICENSE'
     software_path = ROOT / 'tools/feetech/FD1.9.8.5(250729).7z'
     for path in [license_path, software_path]:
         (OUT / path.name).write_bytes(path.read_bytes())
     manifest = {'file': archive.name, 'sha256': digest, 'bytes': archive.stat().st_size,
                 'fd_sha256': hashlib.sha256(software_path.read_bytes()).hexdigest()}
-    (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     print('本机部署包：%s（%s bytes）' % (archive.relative_to(ROOT), archive.stat().st_size))
     print('SHA256: ' + digest)
 

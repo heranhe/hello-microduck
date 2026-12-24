@@ -10,7 +10,6 @@
 from pathlib import Path
 import html
 import re
-import shutil
 
 ROOT = Path(__file__).parent
 SRC = ROOT / "src" / "pages"
@@ -118,23 +117,23 @@ def main() -> None:
         body = (SRC / src).read_text(encoding="utf-8")
         dest = OUT / out
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(page(title, body, step, out.count("/")), encoding="utf-8")
+        dest.write_text(page(title, body, step, out.count("/")), encoding="utf-8", newline="\n")
         print("生成", dest.relative_to(ROOT))
     # 调试工具是一个独立的单文件页面，补上文档声明后原样放进去
     tool = (ROOT / "tool" / "calibration.html").read_text(encoding="utf-8")
     (OUT / "tool").mkdir(parents=True, exist_ok=True)
-    (OUT / "tool" / "index.html").write_text('<!doctype html>\n<html lang="zh-CN">\n' + tool, encoding="utf-8")
+    (OUT / "tool" / "index.html").write_text('<!doctype html>\n<html lang="zh-CN">\n' + tool, encoding="utf-8", newline="\n")
     print("生成 site/tool/index.html")
-    shutil.copy(ROOT / "src" / "style.css", OUT / "assets" / "style.css")
+    (OUT / "assets" / "style.css").write_text((ROOT / "src" / "style.css").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     print("生成 site/assets/style.css")
-    shutil.copy(ROOT / "src" / "guide.js", OUT / "assets" / "guide.js")
+    (OUT / "assets" / "guide.js").write_text((ROOT / "src" / "guide.js").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     redirects = []
     for slug, _ in FEETECH:
         for suffix in ("", ".html", "/"):
             redirects.append(f'/feetech/{slug}{suffix} /feetech/#{slug} 301')
         # 旧的独立页面统一进入长教程的对应小节。
         (OUT / "feetech" / f"{slug}.html").unlink(missing_ok=True)
-    (OUT / "_redirects").write_text("\n".join(redirects) + "\n", encoding="utf-8")
+    (OUT / "_redirects").write_text("\n".join(redirects) + "\n", encoding="utf-8", newline="\n")
     from scripts.package_local import main as package_local
     package_local()
 
